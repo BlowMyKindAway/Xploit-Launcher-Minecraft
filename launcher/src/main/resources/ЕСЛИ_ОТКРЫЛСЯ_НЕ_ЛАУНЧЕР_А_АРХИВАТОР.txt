@@ -1,0 +1,4 @@
+﻿Если Вы не можете запустить XploitLauncher, а вместо лаунчера открывается архиватор (WinRar, 7zip, etc) попробуйте следующее:
+
+-- Скачайте EXE-версию XploitLauncher (для Windows): https://discord.gg/AVFfV8fXAN
+-- Попробуйте переустановить Java с сайта: https://java.com/

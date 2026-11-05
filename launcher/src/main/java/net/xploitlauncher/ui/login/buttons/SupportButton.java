@@ -1,0 +1,237 @@
+package net.xploitlauncher.ui.login.buttons;
+
+import net.xploitlauncher.XploitLauncher;
+import net.xploitlauncher.configuration.Configuration;
+import net.xploitlauncher.ui.alert.Alert;
+import net.xploitlauncher.ui.block.Blockable;
+import net.xploitlauncher.ui.images.ImageIcon;
+import net.xploitlauncher.ui.images.Images;
+import net.xploitlauncher.ui.loc.Localizable;
+import net.xploitlauncher.ui.loc.LocalizableButton;
+import net.xploitlauncher.ui.loc.LocalizableMenuItem;
+import net.xploitlauncher.ui.login.LoginForm;
+import net.xploitlauncher.ui.support.PreSupportFrame;
+import net.xploitlauncher.ui.swing.DelayedComponent;
+import net.xploitlauncher.ui.swing.DelayedComponentLoader;
+import net.xploitlauncher.util.OS;
+
+import javax.swing.*;
+import java.awt.event.ActionEvent;
+import java.awt.event.ActionListener;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.util.HashMap;
+
+import static net.xploitlauncher.util.SwingUtil.updateUINullable;
+
+public class SupportButton extends LocalizableButton implements Blockable {
+
+    //private ProcessFrame<Void> dxdiagFlusher;
+    private DelayedComponent<PreSupportFrame> supportFrame;
+
+    private final ActionListener showSupportFrame = new ActionListener() {
+        @Override
+        public void actionPerformed(ActionEvent e) {
+            loadSupportFrame();
+            if (!supportFrame.get().isVisible()) {
+                supportFrame.get().showAtCenter();
+            }
+            /*dxdiagFlusher.submit(dxdiagFlusher.new Process() {
+                @Override
+                protected Void get() throws Exception {
+                    if (DxDiag.isScannable()) {
+                        try {
+                            DxDiag.get();
+                        } catch (Exception e) {
+                            U.log("Could not retrieve DxDiag", e);
+                        }
+                    }
+                    return null;
+                }
+            });*/
+        }
+    };
+
+    private final HashMap<String, SupportMenu> localeMap = new HashMap<>();
+
+    {
+        localeMap.put("ru_RU", new SupportMenu("info-circle")
+                .add("loginform.button.support.discord", Images.getIcon16("logo-discord"), actionURL("https://discord.gg/AVFfV8fXAN"))
+                .addSeparator()
+                .add("loginform.button.support", Images.getIcon16("life-ring"), showSupportFrame)
+        );
+
+        localeMap.put("uk_UA", new SupportMenu("info-circle")
+                .add("loginform.button.support.discord", Images.getIcon16("logo-discord"), actionURL("https://discord.gg/AVFfV8fXAN"))
+                .addSeparator()
+                .add("loginform.button.support", Images.getIcon16("life-ring"), showSupportFrame)
+        );
+
+        localeMap.put("en_US", new SupportMenu("comments-o")
+                .add("loginform.button.support.discord", Images.getIcon16("logo-discord"), actionURL("https://discord.gg/AVFfV8fXAN"))
+                .addSeparator()
+                .add("loginform.button.support", Images.getIcon16("life-ring"), showSupportFrame)
+        );
+    }
+
+    SupportMenu menu;
+
+    SupportButton(LoginForm loginForm) {
+        setToolTipText("loginform.button.support");
+        addActionListener(e -> {
+            if (menu != null) {
+                menu.showPopup();
+            }
+        });
+        updateLocale();
+    }
+
+    private void loadSupportFrame() {
+        PreSupportFrame oldSupportFrame = supportFrame == null ? null : supportFrame.get();
+        supportFrame = new DelayedComponent<>(new DelayedComponentLoader<PreSupportFrame>() {
+            @Override
+            public PreSupportFrame loadComponent() {
+                return new PreSupportFrame();
+            }
+
+            @Override
+            public void onComponentLoaded(PreSupportFrame loaded) {
+                XploitLauncher.getInstance().reloadLocale();
+            }
+        });
+
+        if (oldSupportFrame != null && oldSupportFrame.isVisible()) {
+            oldSupportFrame.dispose();
+            supportFrame.get().showAtCenter();
+        }
+    }
+
+    void setLocale(String locale) {
+        if (menu != null) {
+            menu.popup.setVisible(false);
+        }
+
+        menu = localeMap.get(locale);
+
+        if (menu == null) {
+            setIcon(null);
+            setEnabled(false);
+        } else {
+            setIcon(menu.icon);
+            setEnabled(true);
+        }
+    }
+
+    @Override
+    public void updateUI() {
+        if (localeMap != null) {
+            localeMap.values().forEach(SupportMenu::updateUI);
+        }
+        super.updateUI();
+    }
+
+    public void block(Object reason) {
+    }
+
+    public void unblock(Object reason) {
+    }
+
+    public void updateLocale() {
+        super.updateLocale();
+
+        /*dxdiagFlusher = new ProcessFrame<Void>() {
+            {
+                setTitlePath("loginform.button.support.processing.title");
+                getHead().setText("loginform.button.support.processing.head");
+                setIcon("comments-o.png");
+                pack();
+            }
+
+            protected void onSucceeded(Process process, Void result) {
+                super.onSucceeded(process, result);
+                supportFrame.showAtCenter();
+            }
+
+            protected void onCancelled() {
+                super.onCancelled();
+                DxDiag.cancel();
+            }
+        };*/
+
+        if (supportFrame != null && supportFrame.isLoaded()) {
+            loadSupportFrame();
+        }
+
+        String selectedLocale = XploitLauncher.getInstance().getSettings().getLocale().toString();
+        String newLocale = null;
+
+        for (String locale : localeMap.keySet())
+            if (locale.equals(selectedLocale)) {
+                newLocale = locale;
+                break;
+            }
+
+        if (newLocale == null) {
+            if (Configuration.isLikelyRussianSpeakingLocale(selectedLocale)) {
+                newLocale = "ru_RU";
+            }  else {
+                newLocale = "en_US";
+            }
+        }
+
+        setLocale(newLocale);
+    }
+
+    private class SupportMenu {
+        final net.xploitlauncher.ui.images.ImageIcon icon;
+        final JPopupMenu popup = new JPopupMenu();
+
+        SupportMenu(String icon) {
+            this.icon = Images.getIcon24(icon);
+        }
+
+        void showPopup() {
+            Localizable.updateContainer(popup);
+            popup.show(SupportButton.this, 0, getHeight());
+        }
+
+        void add(JMenuItem item) {
+            popup.add(item);
+        }
+
+        public SupportMenu add(String key, ImageIcon icon, ActionListener listener) {
+            LocalizableMenuItem item = new LocalizableMenuItem(key);
+            item.setIcon(icon);
+            if (listener != null) item.addActionListener(listener);
+            add(item);
+            return this;
+        }
+
+        public SupportMenu addSeparator() {
+            popup.addSeparator();
+            return this;
+        }
+
+        void updateUI() {
+            updateUINullable(popup, icon);
+        }
+    }
+
+    private static ActionListener actionURL(String rawURL) {
+        URL tryURL;
+
+        try {
+            tryURL = new URL(rawURL);
+        } catch (MalformedURLException muE) {
+            throw new RuntimeException(muE);
+        }
+
+        final URL url = tryURL;
+
+        return e -> OS.openLink(url);
+    }
+
+    private static ActionListener actionAlert(final String msgPath, final Object textArea) {
+        return e -> Alert.showLocMessage(msgPath, textArea);
+    }
+}
