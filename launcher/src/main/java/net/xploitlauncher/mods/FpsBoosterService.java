@@ -21,6 +21,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -322,10 +324,28 @@ public class FpsBoosterService {
     }
 
     public static void downloadFile(String urlStr, File dest) throws IOException {
+        downloadFile(urlStr, dest, null, null);
+    }
+
+    /**
+     * Downloads to a temporary file, checks the expected hashes (when the source
+     * publishes them) and only then moves the file into place, so a corrupted or
+     * truncated transfer can never land in the mods folder.
+     */
+    public static class HttpStatusException extends IOException {
+        public final int statusCode;
+
+        public HttpStatusException(int statusCode, String message) {
+            super(message);
+            this.statusCode = statusCode;
+        }
+    }
+
+    public static void downloadFile(String urlStr, File dest, String expectedSha1, String expectedSha512) throws IOException {
         HttpURLConnection conn = openWithRedirects(urlStr, 10000, 30000);
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
-            throw new IOException("HTTP " + code + " downloading " + dest.getName());
+            throw new HttpStatusException(code, "HTTP " + code + " downloading " + dest.getName());
         }
         String contentType = conn.getContentType();
         if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("text/")) {
@@ -345,10 +365,44 @@ public class FpsBoosterService {
             if (part.length() < 512) {
                 throw new IOException("Download of " + dest.getName() + " was empty");
             }
+            verifyHash(part, "SHA-1", expectedSha1, dest.getName());
+            verifyHash(part, "SHA-512", expectedSha512, dest.getName());
             Files.move(part.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException ex) {
             Files.deleteIfExists(part.toPath());
             throw ex;
         }
+    }
+
+    private static void verifyHash(File file, String algorithm, String expected, String label) throws IOException {
+        if (expected == null || expected.trim().isEmpty()) {
+            return;
+        }
+        String actual = digest(file, algorithm);
+        if (!actual.equalsIgnoreCase(expected.trim())) {
+            throw new IOException("Checksum mismatch for " + label + " (" + algorithm
+                    + " expected " + expected + ", got " + actual + ")");
+        }
+    }
+
+    private static String digest(File file, String algorithm) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance(algorithm);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IOException("Digest algorithm unavailable: " + algorithm, ex);
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest.digest()) {
+            hex.append(String.format(Locale.ROOT, "%02x", b));
+        }
+        return hex.toString();
     }
 }

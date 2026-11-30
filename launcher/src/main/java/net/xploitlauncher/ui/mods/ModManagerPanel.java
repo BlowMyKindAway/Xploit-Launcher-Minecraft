@@ -35,7 +35,10 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 @Slf4j
@@ -687,22 +690,20 @@ public class ModManagerPanel extends CenterPanel {
 
         String downloadUrl = primaryFile.get("url").getAsString();
         String filename = primaryFile.get("filename").getAsString();
+        String sha1 = hashOf(primaryFile, "sha1");
+        String sha512 = hashOf(primaryFile, "sha512");
 
         if ("modpack".equals(hit.projectType) || filename.endsWith(".mrpack")) {
             File tmpPack = File.createTempFile("xploit-pack-", ".mrpack");
             try {
                 setStatus("Downloading modpack " + filename + "...");
-                FpsBoosterService.downloadFile(downloadUrl, tmpPack);
+                FpsBoosterService.downloadFile(downloadUrl, tmpPack, sha1, sha512);
                 installMrpack(tmpPack);
             } finally {
                 tmpPack.delete();
             }
         } else {
-            String folderName = folderForProjectType(hit.projectType);
-            File dest = new File(getTargetFolder(folderName), filename);
-            setStatus("Downloading " + filename + " to " + folderName + "/...");
-            FpsBoosterService.downloadFile(downloadUrl, dest);
-            setStatus("Installed " + filename + " into " + folderName + "/");
+            installContentFile(downloadUrl, filename, folderForProjectType(hit.projectType), sha1, sha512, hit.title);
         }
     }
 
@@ -762,21 +763,18 @@ public class ModManagerPanel extends CenterPanel {
                 : String.format("https://edge.forgecdn.net/files/%d/%d/%s",
                         fileId / 1000, fileId % 1000, URLEncoder.encode(filename, "UTF-8").replace("+", "%20"));
 
+        String sha1 = hashOf(fileObj, "sha1");
         if ("modpack".equals(hit.projectType)) {
             File tmpPack = File.createTempFile("xploit-cfpack-", ".zip");
             try {
                 setStatus("Downloading CurseForge modpack " + filename + "...");
-                FpsBoosterService.downloadFile(downloadUrl, tmpPack);
+                FpsBoosterService.downloadFile(downloadUrl, tmpPack, sha1, "");
                 installCurseForgePack(tmpPack);
             } finally {
                 tmpPack.delete();
             }
         } else {
-            String folderName = folderForProjectType(hit.projectType);
-            File dest = new File(getTargetFolder(folderName), filename);
-            setStatus("Downloading " + filename + " to " + folderName + "/...");
-            FpsBoosterService.downloadFile(downloadUrl, dest);
-            setStatus("Installed " + filename + " into " + folderName + "/");
+            installContentFile(downloadUrl, filename, folderForProjectType(hit.projectType), sha1, "", hit.title);
         }
     }
 
@@ -810,6 +808,7 @@ public class ModManagerPanel extends CenterPanel {
             }
         }
 
+        List<String> failures = new ArrayList<>();
         if (manifest != null && manifest.has("files")) {
             JsonArray files = manifest.getAsJsonArray("files");
             File modsDir = getTargetFolder("mods");
@@ -827,13 +826,229 @@ public class ModManagerPanel extends CenterPanel {
                             : String.format("https://edge.forgecdn.net/files/%d/%d/%s",
                                     fid / 1000, fid % 1000, URLEncoder.encode(fname, "UTF-8").replace("+", "%20"));
                     setStatus(String.format("Downloading mod %d/%d: %s", i + 1, total, fname));
-                    FpsBoosterService.downloadFile(dl, new File(modsDir, fname));
+                    downloadWithRetries(dl, new File(modsDir, fname), hashOf(fData, "sha1"), "");
                 } catch (Exception ex) {
-                    log.warn("Skipped CurseForge pack file {}:{}", pid, fid, ex);
+                    log.warn("CurseForge pack file failed: {}:{}", pid, fid, ex);
+                    failures.add("project " + pid + " / file " + fid + " (" + ex.getMessage() + ")");
                 }
             }
         }
-        setStatus("CurseForge modpack installed into " + gameDir.getName() + "/");
+        reportPackResult("CurseForge modpack", gameDir, failures);
+    }
+
+    /**
+     * Downloads one mod/resourcepack/shader, verifies the hash the source published
+     * and refuses to install a different version of a mod that is already present
+     * without asking first.
+     */
+    private void installContentFile(String downloadUrl, String filename, String folderName,
+                                    String sha1, String sha512, String projectTitle) throws IOException {
+        File targetDir = getTargetFolder(folderName);
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            throw new IOException("Could not create " + targetDir);
+        }
+        // Hidden staging name so a partial file never shows up as an installed mod.
+        File staging = new File(targetDir, "." + filename + ".download");
+        try {
+            setStatus("Downloading " + filename + " to " + folderName + "/...");
+            FpsBoosterService.downloadFile(downloadUrl, staging, sha1, sha512);
+
+            boolean keepDisabled = false;
+            List<File> replaced = new ArrayList<>();
+            if ("mods".equals(folderName) && filename.endsWith(".jar")) {
+                String modId = readModId(staging);
+                if (modId != null) {
+                    List<File> existing = findInstalledMods(targetDir, modId, filename);
+                    if (!existing.isEmpty()) {
+                        File old = existing.get(0);
+                        if (!Alert.showQuestion("Mod already installed",
+                                "\"" + projectTitle + "\" is already installed as " + old.getName()
+                                        + ".\n\nReplace it with " + filename + "?")) {
+                            setStatus("Install cancelled: " + projectTitle + " is already installed");
+                            return;
+                        }
+                        keepDisabled = old.getName().endsWith(".disabled");
+                        replaced.addAll(existing);
+                    }
+                }
+            }
+
+            // Move the verified file into place first: if this fails, the old build is
+            // still there, so the user never ends up without a working mod.
+            File dest = new File(targetDir, keepDisabled ? filename + ".disabled" : filename);
+            Files.move(staging.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+            List<String> notRemoved = new ArrayList<>();
+            for (File duplicate : replaced) {
+                if (duplicate.equals(dest)) {
+                    continue;
+                }
+                if (!duplicate.delete()) {
+                    notRemoved.add(duplicate.getName());
+                }
+            }
+            if (notRemoved.isEmpty()) {
+                setStatus("Installed " + dest.getName() + " into " + folderName + "/");
+            } else {
+                log.warn("Installed {} but could not remove old build(s): {}", dest.getName(), notRemoved);
+                setStatus("Installed " + dest.getName() + ", but could not remove "
+                        + String.join(", ", notRemoved) + " - delete it manually");
+            }
+        } finally {
+            Files.deleteIfExists(staging.toPath());
+        }
+    }
+
+    private static void downloadWithRetries(String url, File dest, String sha1, String sha512) throws IOException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                FpsBoosterService.downloadFile(url, dest, sha1, sha512);
+                return;
+            } catch (IOException ex) {
+                if (!isTransient(ex)) {
+                    // 404/400/checksum mismatch: retrying the same URL cannot help.
+                    throw ex;
+                }
+                last = ex;
+                log.warn("Download attempt {}/3 failed for {}: {}", attempt, dest.getName(), ex.getMessage());
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(500L * attempt);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+        throw last == null ? new IOException("Download failed for " + dest.getName()) : last;
+    }
+
+    private static boolean isTransient(IOException ex) {
+        if (ex instanceof FpsBoosterService.HttpStatusException) {
+            int code = ((FpsBoosterService.HttpStatusException) ex).statusCode;
+            return code == 408 || code == 429 || code >= 500;
+        }
+        // Timeouts, dropped connections and truncated streams are worth another try.
+        return true;
+    }
+
+    private void reportPackResult(String label, File gameDir, List<String> failures) {
+        if (failures.isEmpty()) {
+            setStatus(label + " installed successfully into " + gameDir.getName() + "/");
+            return;
+        }
+        int shown = Math.min(failures.size(), 12);
+        StringBuilder details = new StringBuilder();
+        for (int i = 0; i < shown; i++) {
+            details.append("\n- ").append(failures.get(i));
+        }
+        if (failures.size() > shown) {
+            details.append("\n... and ").append(failures.size() - shown).append(" more");
+        }
+        String message = failures.size() + " file(s) could not be downloaded:" + details
+                + "\n\nRun the install again to retry the missing files.";
+        setStatus(label + " installed with " + failures.size() + " missing file(s)");
+        SwingUtilities.invokeLater(() -> Alert.showWarning("Modpack incomplete", message));
+    }
+
+    private static String hashOf(JsonObject file, String kind) {
+        if (file == null || !file.has("hashes") || file.get("hashes").isJsonNull()) {
+            return "";
+        }
+        JsonElement hashes = file.get("hashes");
+        if (hashes.isJsonObject()) {
+            JsonObject object = hashes.getAsJsonObject();
+            return object.has(kind) && !object.get(kind).isJsonNull() ? object.get(kind).getAsString() : "";
+        }
+        if (hashes.isJsonArray()) {
+            // CurseForge: algo 1 = SHA-1, 2 = MD5 (only SHA-1 is verified here).
+            int wanted = "sha1".equals(kind) ? 1 : -1;
+            if (wanted < 0) {
+                return "";
+            }
+            for (JsonElement element : hashes.getAsJsonArray()) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject entry = element.getAsJsonObject();
+                if (entry.has("algo") && entry.get("algo").getAsInt() == wanted && entry.has("value")) {
+                    return entry.get("value").getAsString();
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String readModId(File jar) {
+        try (ZipFile zip = new ZipFile(jar)) {
+            ZipEntry fabric = zip.getEntry("fabric.mod.json");
+            if (fabric != null) {
+                JsonObject json = JsonParser.parseString(readEntry(zip, fabric)).getAsJsonObject();
+                if (json.has("id")) {
+                    return json.get("id").getAsString();
+                }
+            }
+            ZipEntry quilt = zip.getEntry("quilt.mod.json");
+            if (quilt != null) {
+                JsonObject root = JsonParser.parseString(readEntry(zip, quilt)).getAsJsonObject();
+                if (root.has("quilt_loader") && root.getAsJsonObject("quilt_loader").has("id")) {
+                    return root.getAsJsonObject("quilt_loader").get("id").getAsString();
+                }
+            }
+            for (String tomlName : new String[]{"META-INF/mods.toml", "META-INF/neoforge.mods.toml"}) {
+                ZipEntry toml = zip.getEntry(tomlName);
+                if (toml != null) {
+                    String modId = firstModId(readEntry(zip, toml));
+                    if (modId != null) {
+                        return modId;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("Could not read mod id from {}: {}", jar.getName(), ex.getMessage());
+        }
+        return null;
+    }
+
+    private static String readEntry(ZipFile zip, ZipEntry entry) throws IOException {
+        try (InputStream in = zip.getInputStream(entry); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String firstModId(String toml) {
+        Matcher matcher = Pattern.compile("(?m)^\\s*modId\\s*=\\s*[\"']([^\"']+)[\"']").matcher(toml);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static List<File> findInstalledMods(File dir, String modId, String newFileName) {
+        List<File> found = new ArrayList<>();
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return found;
+        }
+        for (File file : files) {
+            String name = file.getName();
+            boolean isModJar = name.endsWith(".jar") || name.endsWith(".jar.disabled");
+            if (!isModJar || name.startsWith(".")) {
+                continue;
+            }
+            if (name.equals(newFileName) || name.equals(newFileName + ".disabled")) {
+                // Same file name: the new build simply replaces it.
+                continue;
+            }
+            if (modId.equals(readModId(file))) {
+                found.add(file);
+            }
+        }
+        return found;
     }
 
     private String folderForProjectType(String type) {
@@ -877,6 +1092,7 @@ public class ModManagerPanel extends CenterPanel {
             }
         }
 
+        List<String> failures = new ArrayList<>();
         if (index != null && index.has("files")) {
             JsonArray files = index.getAsJsonArray("files");
             int total = files.size();
@@ -885,6 +1101,7 @@ public class ModManagerPanel extends CenterPanel {
                 String relPath = f.get("path").getAsString();
                 JsonArray downloads = f.getAsJsonArray("downloads");
                 if (downloads == null || downloads.size() == 0) {
+                    failures.add(relPath + " (no download url)");
                     continue;
                 }
                 Path outPath = gamePath.resolve(relPath).normalize();
@@ -893,10 +1110,16 @@ public class ModManagerPanel extends CenterPanel {
                 }
                 Files.createDirectories(outPath.getParent());
                 setStatus(String.format("Downloading modpack file %d/%d: %s", i + 1, total, outPath.getFileName()));
-                FpsBoosterService.downloadFile(downloads.get(0).getAsString(), outPath.toFile());
+                try {
+                    downloadWithRetries(downloads.get(0).getAsString(), outPath.toFile(),
+                            hashOf(f, "sha1"), hashOf(f, "sha512"));
+                } catch (IOException ex) {
+                    log.warn("Modpack file failed: {}", relPath, ex);
+                    failures.add(relPath + " (" + ex.getMessage() + ")");
+                }
             }
         }
-        setStatus("Modpack installed successfully into " + gameDir.getName() + "/");
+        reportPackResult("Modpack", gameDir, failures);
     }
 
     private void refreshFolderList() {
