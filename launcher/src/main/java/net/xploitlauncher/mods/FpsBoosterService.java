@@ -258,7 +258,7 @@ public class FpsBoosterService {
         }
     }
 
-    private static HttpURLConnection openWithRedirects(String urlStr, int connectTimeout, int readTimeout) throws IOException {
+    public static HttpURLConnection openWithRedirects(String urlStr, int connectTimeout, int readTimeout) throws IOException {
         String current = urlStr;
         for (int i = 0; i < 6; i++) {
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
@@ -300,14 +300,55 @@ public class FpsBoosterService {
         }
     }
 
+    public static byte[] httpGetBytes(String urlStr, int maxBytes) throws IOException {
+        HttpURLConnection conn = openWithRedirects(urlStr, 6000, 15000);
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            throw new IOException("HTTP " + code + " from " + urlStr);
+        }
+        try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int r;
+            while ((r = in.read(buf)) != -1) {
+                total += r;
+                if (total > maxBytes) {
+                    throw new IOException("Response too large: " + urlStr);
+                }
+                out.write(buf, 0, r);
+            }
+            return out.toByteArray();
+        }
+    }
+
     public static void downloadFile(String urlStr, File dest) throws IOException {
         HttpURLConnection conn = openWithRedirects(urlStr, 10000, 30000);
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
             throw new IOException("HTTP " + code + " downloading " + dest.getName());
         }
-        try (InputStream in = conn.getInputStream()) {
-            Files.copy(in, dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        String contentType = conn.getContentType();
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("text/")) {
+            // A HTML error page saved as .jar would silently break the mods folder.
+            throw new IOException("Server returned " + contentType + " instead of a file for " + dest.getName());
+        }
+        File parent = dest.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new IOException("Could not create directory " + parent);
+        }
+        // Download to a temp file first so a failed transfer never leaves a broken mod behind.
+        File part = new File(dest.getPath() + ".part");
+        try {
+            try (InputStream in = conn.getInputStream()) {
+                Files.copy(in, part.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (part.length() < 512) {
+                throw new IOException("Download of " + dest.getName() + " was empty");
+            }
+            Files.move(part.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            Files.deleteIfExists(part.toPath());
+            throw ex;
         }
     }
 }

@@ -16,6 +16,8 @@ import net.xploitlauncher.util.SwingUtil;
 import net.xploitlauncher.util.async.AsyncThread;
 
 import javax.imageio.ImageIO;
+import javax.imageio.spi.IIORegistry;
+import javax.imageio.spi.ImageReaderSpi;
 import javax.swing.*;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
@@ -39,7 +41,9 @@ import java.util.zip.ZipInputStream;
 @Slf4j
 public class ModManagerPanel extends CenterPanel {
     private static final String MODRINTH_API = "https://api.modrinth.com/v2";
-    private static final String CURSEFORGE_API = "https://api.curse.tools/v1/cf";
+    // api.curse.tools answers /v1/cf/... with a redirect to /v1/... over plain http,
+    // so use the canonical base directly.
+    private static final String CURSEFORGE_API = "https://api.curse.tools/v1";
 
     private final DefaultScene scene;
     private final JLabel statusLabel;
@@ -57,7 +61,10 @@ public class ModManagerPanel extends CenterPanel {
     private final JButton searchBtn;
     private final JButton installBtn;
     private final Map<String, ImageIcon> iconCache = new ConcurrentHashMap<>();
+    private final java.util.Set<String> failedIcons = ConcurrentHashMap.newKeySet();
     private final ImageIcon placeholderIcon = createPlaceholderIcon();
+
+    private static volatile boolean imageReadersReady = false;
     private boolean initialSearchDone = false;
 
     // Folder manager & FPS Booster components
@@ -390,7 +397,7 @@ public class ModManagerPanel extends CenterPanel {
                 searchModel.clear();
                 for (ProjectHit hit : results) {
                     searchModel.addElement(hit);
-                    loadIconAsync(hit.iconUrl);
+                    loadIconAsync(hit);
                 }
                 if (results.isEmpty() && !errText.isEmpty()) {
                     setStatus("Search failed: " + errText);
@@ -568,22 +575,49 @@ public class ModManagerPanel extends CenterPanel {
         });
     }
 
-    private void installFromModrinth(ProjectHit hit, String mcVer, String loader) throws IOException {
-        StringBuilder url = new StringBuilder(MODRINTH_API + "/project/" + hit.projectId + "/version?");
-        if (!mcVer.isEmpty()) {
-            url.append("game_versions=").append(URLEncoder.encode("[\"" + mcVer + "\"]", "UTF-8")).append("&");
+    private JsonObject pickModrinthVersion(ProjectHit hit, String mcVer, String loader) throws IOException {
+        // Exact match first, then relax the filters one by one so a project without a
+        // build for the selected loader/version still installs something usable.
+        String[][] attempts = new String[][]{
+                {mcVer, loader},
+                {"", loader},
+                {mcVer, ""},
+                {"", ""}
+        };
+        for (String[] attempt : attempts) {
+            String version = attempt[0];
+            String modLoader = attempt[1];
+            StringBuilder url = new StringBuilder(MODRINTH_API + "/project/" + hit.projectId + "/version?");
+            if (!version.isEmpty()) {
+                url.append("game_versions=").append(URLEncoder.encode("[\"" + version + "\"]", "UTF-8")).append("&");
+            }
+            if (!modLoader.isEmpty()) {
+                url.append("loaders=").append(URLEncoder.encode("[\"" + modLoader + "\"]", "UTF-8")).append("&");
+            }
+            JsonArray versions;
+            try {
+                versions = JsonParser.parseString(FpsBoosterService.httpGetString(url.toString())).getAsJsonArray();
+            } catch (IOException ex) {
+                log.warn("Modrinth version lookup failed for {}: {}", hit.title, ex.getMessage());
+                continue;
+            }
+            if (versions.size() == 0) {
+                continue;
+            }
+            if (!version.equals(mcVer) || !modLoader.equals(loader)) {
+                setStatus("No exact build for " + hit.title + "; using closest match"
+                        + (version.isEmpty() ? "" : " for MC " + version)
+                        + (modLoader.isEmpty() ? "" : " (" + modLoader + ")"));
+            }
+            return versions.get(0).getAsJsonObject();
         }
-        if (!loader.isEmpty()) {
-            url.append("loaders=").append(URLEncoder.encode("[\"" + loader + "\"]", "UTF-8")).append("&");
-        }
-        String json = FpsBoosterService.httpGetString(url.toString());
-        JsonArray versions = JsonParser.parseString(json).getAsJsonArray();
-        if (versions.size() == 0) {
-            throw new IOException("No compatible Modrinth version found for " + hit.title
-                    + (mcVer.isEmpty() ? "" : " (" + (loader.isEmpty() ? "" : loader + " ") + mcVer + ")"));
-        }
+        throw new IOException("No Modrinth build found for " + hit.title
+                + (mcVer.isEmpty() ? "" : " (MC " + mcVer + ")")
+                + (loader.isEmpty() ? "" : " (" + loader + ")"));
+    }
 
-        JsonObject latest = versions.get(0).getAsJsonObject();
+    private void installFromModrinth(ProjectHit hit, String mcVer, String loader) throws IOException {
+        JsonObject latest = pickModrinthVersion(hit, mcVer, loader);
         JsonArray files = latest.getAsJsonArray("files");
         if (files.size() == 0) {
             throw new IOException("No downloadable files in latest version.");
@@ -618,24 +652,46 @@ public class ModManagerPanel extends CenterPanel {
         }
     }
 
-    private void installFromCurseForge(ProjectHit hit, String mcVer, String loader) throws IOException {
-        StringBuilder url = new StringBuilder(CURSEFORGE_API + "/mods/" + hit.projectId + "/files?pageSize=10");
-        if (!mcVer.isEmpty()) {
-            url.append("&gameVersion=").append(URLEncoder.encode(mcVer, "UTF-8"));
-        }
+    private JsonObject pickCurseForgeFile(ProjectHit hit, String mcVer, String loader) throws IOException {
         int loaderId = curseForgeLoaderId(loader);
-        if (loaderId > 0) {
-            url.append("&modLoaderType=").append(loaderId);
+        String loaderParam = loaderId > 0 ? String.valueOf(loaderId) : "";
+        String[][] attempts = new String[][]{
+                {mcVer, loaderParam},
+                {"", loaderParam},
+                {mcVer, ""},
+                {"", ""}
+        };
+        for (String[] attempt : attempts) {
+            StringBuilder url = new StringBuilder(CURSEFORGE_API + "/mods/" + hit.projectId + "/files?pageSize=10");
+            if (!attempt[0].isEmpty()) {
+                url.append("&gameVersion=").append(URLEncoder.encode(attempt[0], "UTF-8"));
+            }
+            if (!attempt[1].isEmpty()) {
+                url.append("&modLoaderType=").append(attempt[1]);
+            }
+            JsonArray files;
+            try {
+                JsonObject root = JsonParser.parseString(FpsBoosterService.httpGetString(url.toString())).getAsJsonObject();
+                files = root.getAsJsonArray("data");
+            } catch (IOException ex) {
+                log.warn("CurseForge file lookup failed for {}: {}", hit.title, ex.getMessage());
+                continue;
+            }
+            if (files == null || files.size() == 0) {
+                continue;
+            }
+            if (!attempt[0].equals(mcVer) || !attempt[1].equals(loaderParam)) {
+                setStatus("No exact CurseForge build for " + hit.title + "; using closest match");
+            }
+            return files.get(0).getAsJsonObject();
         }
-        String json = FpsBoosterService.httpGetString(url.toString());
-        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
-        JsonArray files = root.getAsJsonArray("data");
-        if (files == null || files.size() == 0) {
-            throw new IOException("No compatible CurseForge file found for " + hit.title
-                    + (mcVer.isEmpty() ? "" : " (" + (loader.isEmpty() ? "" : loader + " ") + mcVer + ")"));
-        }
+        throw new IOException("No CurseForge file found for " + hit.title
+                + (mcVer.isEmpty() ? "" : " (MC " + mcVer + ")")
+                + (loader.isEmpty() ? "" : " (" + loader + ")"));
+    }
 
-        JsonObject fileObj = files.get(0).getAsJsonObject();
+    private void installFromCurseForge(ProjectHit hit, String mcVer, String loader) throws IOException {
+        JsonObject fileObj = pickCurseForgeFile(hit, mcVer, loader);
         long fileId = fileObj.get("id").getAsLong();
         String filename = fileObj.get("fileName").getAsString();
         String downloadUrl = fileObj.has("downloadUrl") && !fileObj.get("downloadUrl").isJsonNull()
@@ -745,8 +801,8 @@ public class ModManagerPanel extends CenterPanel {
                         baos.write(buf, 0, r);
                     }
                     index = JsonParser.parseString(new String(baos.toByteArray(), StandardCharsets.UTF_8)).getAsJsonObject();
-                } else if (name.startsWith("overrides/") && !entry.isDirectory()) {
-                    String rel = name.substring("overrides/".length());
+                } else if ((name.startsWith("overrides/") || name.startsWith("client-overrides/")) && !entry.isDirectory()) {
+                    String rel = name.substring(name.indexOf('/') + 1);
                     Path outPath = gamePath.resolve(rel).normalize();
                     if (!outPath.startsWith(gamePath)) {
                         throw new IOException("Blocked unsafe zip entry: " + name);
@@ -898,45 +954,83 @@ public class ModManagerPanel extends CenterPanel {
         });
     }
 
-    private void loadIconAsync(String iconUrl) {
-        if (iconUrl == null || iconUrl.isEmpty() || iconCache.containsKey(iconUrl)) {
+    private void loadIconAsync(ProjectHit hit) {
+        String cacheKey = hit.iconUrl == null ? "" : hit.iconUrl;
+        if (iconCache.containsKey(cacheKey) || failedIcons.contains(cacheKey)) {
             return;
         }
         AsyncThread.execute(() -> {
-            try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(iconUrl).openConnection();
-                conn.setRequestProperty("User-Agent", "XploitLauncher/1.0");
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(6000);
-                if (conn.getResponseCode() != 200) {
+            for (String candidate : iconCandidates(hit)) {
+                BufferedImage img = fetchIcon(candidate);
+                if (img != null) {
+                    iconCache.put(cacheKey, toRoundedIcon(img));
+                    SwingUtilities.invokeLater(searchList::repaint);
                     return;
                 }
-                byte[] bytes;
-                try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-                    byte[] buf = new byte[4096];
-                    int r;
-                    while ((r = is.read(buf)) != -1) {
-                        bos.write(buf, 0, r);
-                    }
-                    bytes = bos.toByteArray();
-                }
-                BufferedImage img = ImageIO.read(new ByteArrayInputStream(bytes));
-                if (img != null) {
-                    int size = SwingUtil.magnify(44);
-                    BufferedImage rounded = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
-                    Graphics2D g2 = rounded.createGraphics();
-                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                    g2.setClip(new java.awt.geom.RoundRectangle2D.Float(0, 0, size, size, 10, 10));
-                    g2.drawImage(img, 0, 0, size, size, null);
-                    g2.dispose();
-                    iconCache.put(iconUrl, new ImageIcon(rounded));
-                    SwingUtilities.invokeLater(searchList::repaint);
-                }
-            } catch (Exception ex) {
-                log.debug("Failed to load icon: {}", iconUrl, ex);
             }
+            // Remember the miss so repaints do not refetch the same icon forever.
+            failedIcons.add(cacheKey);
         });
+    }
+
+    private static List<String> iconCandidates(ProjectHit hit) {
+        List<String> urls = new ArrayList<>();
+        if (hit.iconUrl != null && !hit.iconUrl.isEmpty()) {
+            urls.add(hit.iconUrl);
+        }
+        // Modrinth's icon_url is a WebP whose decoder may be missing at runtime;
+        // the project's plain PNG is always available as a fallback.
+        if ("Modrinth".equals(hit.source)) {
+            urls.add("https://cdn.modrinth.com/data/" + hit.projectId + "/icon.png");
+        }
+        return urls;
+    }
+
+    private static void prepareImageReaders() {
+        if (imageReadersReady) {
+            return;
+        }
+        synchronized (ModManagerPanel.class) {
+            if (imageReadersReady) {
+                return;
+            }
+            ImageIO.scanForPlugins();
+            // The launcher loads its libraries in a child class loader, where ImageIO's
+            // service lookup can miss the bundled WebP decoder (Modrinth serves WebP
+            // icons). Register that decoder explicitly instead of relying on the scan.
+            try {
+                Object spi = Class.forName("com.twelvemonkeys.imageio.plugins.webp.WebPImageReaderSpi")
+                        .getDeclaredConstructor().newInstance();
+                IIORegistry.getDefaultInstance().registerServiceProvider((ImageReaderSpi) spi, ImageReaderSpi.class);
+                log.debug("Registered bundled WebP ImageIO reader");
+            } catch (Throwable ignored) {
+                // No bundled decoder available; icons fall back to the project PNG.
+            }
+            imageReadersReady = true;
+        }
+    }
+
+    private static BufferedImage fetchIcon(String url) {
+        prepareImageReaders();
+        try {
+            byte[] bytes = FpsBoosterService.httpGetBytes(url, 3 * 1024 * 1024);
+            return ImageIO.read(new ByteArrayInputStream(bytes));
+        } catch (Exception ex) {
+            log.debug("Icon not available: {}", url, ex);
+            return null;
+        }
+    }
+
+    private static ImageIcon toRoundedIcon(BufferedImage img) {
+        int size = SwingUtil.magnify(44);
+        BufferedImage rounded = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = rounded.createGraphics();
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2.setClip(new java.awt.geom.RoundRectangle2D.Float(0, 0, size, size, 10, 10));
+        g2.drawImage(img, 0, 0, size, size, null);
+        g2.dispose();
+        return new ImageIcon(rounded);
     }
 
     private static ImageIcon createPlaceholderIcon() {
