@@ -63,6 +63,19 @@ public class ModManagerPanel extends CenterPanel {
     private final JList<ProjectHit> searchList;
     private final JButton searchBtn;
     private final JButton installBtn;
+    private final JButton loadMoreBtn;
+
+    private static final int PAGE_SIZE = 20;
+    // Paging state: the offset for each source plus the filters the list was built with.
+    private int modrinthOffset = 0;
+    private int curseForgeOffset = 0;
+    private boolean moreModrinth = true;
+    private boolean moreCurseForge = true;
+    private String lastQuery = "";
+    private String lastType = "mod";
+    private String lastMcVer = "";
+    private String lastLoader = "";
+    private String lastSort = "downloads";
     private final Map<String, ImageIcon> iconCache = new ConcurrentHashMap<>();
     private final java.util.Set<String> failedIcons = ConcurrentHashMap.newKeySet();
     private final ImageIcon placeholderIcon = createPlaceholderIcon();
@@ -187,7 +200,14 @@ public class ModManagerPanel extends CenterPanel {
         installBtn.setFont(installBtn.getFont().deriveFont(Font.BOLD));
         installBtn.addActionListener(e -> installSelectedModrinth());
 
+        loadMoreBtn = new JButton("Load More");
+        loadMoreBtn.setFocusable(false);
+        loadMoreBtn.setEnabled(false);
+        loadMoreBtn.setToolTipText("Fetch the next page of results");
+        loadMoreBtn.addActionListener(e -> loadMoreResults());
+
         rightBtns.add(syncFpsBtn);
+        rightBtns.add(loadMoreBtn);
         rightBtns.add(installBtn);
 
         modrinthActions.add(autoFpsCheck, BorderLayout.WEST);
@@ -356,65 +376,123 @@ public class ModManagerPanel extends CenterPanel {
     }
 
     private void performSearch() {
-        if (mcVersionField.getText().trim().isEmpty()) {
-            syncTargetFromLoginForm();
+        runSearch(false);
+    }
+
+    private void loadMoreResults() {
+        runSearch(true);
+    }
+
+    private static boolean wantsModrinth(String source) {
+        return "Both".equals(source) || "Modrinth".equals(source);
+    }
+
+    private static boolean wantsCurseForge(String source) {
+        return "Both".equals(source) || "CurseForge".equals(source);
+    }
+
+    private void runSearch(boolean append) {
+        if (!append) {
+            if (mcVersionField.getText().trim().isEmpty()) {
+                syncTargetFromLoginForm();
+            }
+            lastQuery = searchField.getText().trim();
+            lastType = (String) typeCombo.getSelectedItem();
+            lastMcVer = mcVersionField.getText().trim();
+            lastLoader = resolveEffectiveLoader();
+            lastSort = (String) sortCombo.getSelectedItem();
+            modrinthOffset = 0;
+            curseForgeOffset = 0;
+            moreModrinth = true;
+            moreCurseForge = true;
         }
-        String query = searchField.getText().trim();
-        String source = (String) sourceCombo.getSelectedItem();
-        String type = (String) typeCombo.getSelectedItem();
-        String mcVer = mcVersionField.getText().trim();
-        String loader = resolveEffectiveLoader();
-        String sort = (String) sortCombo.getSelectedItem();
+        final String source = (String) sourceCombo.getSelectedItem();
+        final String query = lastQuery;
+        final String type = lastType;
+        final String mcVer = lastMcVer;
+        final String loader = lastLoader;
+        final String sort = lastSort;
+        final int nextModrinthOffset = modrinthOffset;
+        final int nextCurseForgeOffset = curseForgeOffset;
 
         searchBtn.setEnabled(false);
-        setStatus("Searching " + source + (loader.isEmpty() ? "" : " (" + loader + ")") + "...");
+        loadMoreBtn.setEnabled(false);
+        setStatus(append ? "Loading more results..."
+                : "Searching " + source + (loader.isEmpty() ? "" : " (" + loader + ")") + "...");
 
         AsyncThread.execute(() -> {
             List<ProjectHit> results = new ArrayList<>();
             StringBuilder errors = new StringBuilder();
+            boolean hasMoreModrinth = moreModrinth;
+            boolean hasMoreCurseForge = moreCurseForge;
 
-            if ("Both".equals(source) || "Modrinth".equals(source)) {
+            if (wantsModrinth(source) && hasMoreModrinth) {
                 try {
-                    results.addAll(searchModrinth(query, type, mcVer, loader, sort));
+                    List<ProjectHit> page = searchModrinth(query, type, mcVer, loader, sort, nextModrinthOffset);
+                    results.addAll(page);
+                    hasMoreModrinth = page.size() >= PAGE_SIZE;
                 } catch (Exception ex) {
                     log.warn("Modrinth search failed", ex);
                     errors.append("Modrinth: ").append(ex.getMessage()).append(" ");
+                    hasMoreModrinth = false;
                 }
             }
 
-            if ("Both".equals(source) || "CurseForge".equals(source)) {
+            if (wantsCurseForge(source) && hasMoreCurseForge) {
                 try {
-                    results.addAll(searchCurseForge(query, type, mcVer, loader, sort));
+                    List<ProjectHit> page = searchCurseForge(query, type, mcVer, loader, sort, nextCurseForgeOffset);
+                    results.addAll(page);
+                    hasMoreCurseForge = page.size() >= PAGE_SIZE;
                 } catch (Exception ex) {
                     log.warn("CurseForge search failed", ex);
                     errors.append("CurseForge: ").append(ex.getMessage());
+                    hasMoreCurseForge = false;
                 }
             }
 
-            if ("Both".equals(source) && ("downloads".equals(sort) || "relevance".equals(sort))) {
+            if (!append && "Both".equals(source) && ("downloads".equals(sort) || "relevance".equals(sort))) {
                 results.sort(Comparator.comparingLong((ProjectHit h) -> h.downloads).reversed());
             }
 
             String errText = errors.toString().trim();
+            final boolean moreModrinthNext = hasMoreModrinth;
+            final boolean moreCurseForgeNext = hasMoreCurseForge;
             SwingUtilities.invokeLater(() -> {
-                searchModel.clear();
+                if (!append) {
+                    searchModel.clear();
+                }
+                int firstNew = searchModel.getSize();
                 for (ProjectHit hit : results) {
                     searchModel.addElement(hit);
                     loadIconAsync(hit);
                 }
+                modrinthOffset = nextModrinthOffset + PAGE_SIZE;
+                curseForgeOffset = nextCurseForgeOffset + PAGE_SIZE;
+                moreModrinth = moreModrinthNext;
+                moreCurseForge = moreCurseForgeNext;
+                boolean canLoadMore = (wantsModrinth(source) && moreModrinth)
+                        || (wantsCurseForge(source) && moreCurseForge);
+                loadMoreBtn.setEnabled(canLoadMore);
+                if (append && !results.isEmpty()) {
+                    searchList.ensureIndexIsVisible(firstNew);
+                }
                 if (results.isEmpty() && !errText.isEmpty()) {
                     setStatus("Search failed: " + errText);
+                } else if (append && results.isEmpty()) {
+                    setStatus("No more results. " + searchModel.getSize() + " shown.");
                 } else {
-                    setStatus("Found " + results.size() + " compatible result(s)"
+                    setStatus((append ? "Loaded " + results.size() + " more — " : "Found ")
+                            + searchModel.getSize() + " result(s)"
                             + (loader.isEmpty() ? "" : " for " + loader)
-                            + (mcVer.isEmpty() ? "" : " " + mcVer) + ".");
+                            + (mcVer.isEmpty() ? "" : " " + mcVer)
+                            + (canLoadMore ? ". Load More for more." : "."));
                 }
                 searchBtn.setEnabled(true);
             });
         });
     }
 
-    private List<ProjectHit> searchModrinth(String query, String type, String mcVer, String loader, String sort) throws IOException {
+    private List<ProjectHit> searchModrinth(String query, String type, String mcVer, String loader, String sort, int offset) throws IOException {
         List<String> facets = new ArrayList<>();
         facets.add("[\"project_type:" + type + "\"]");
         if (!mcVer.isEmpty()) {
@@ -424,7 +502,7 @@ public class ModManagerPanel extends CenterPanel {
             facets.add("[\"categories:" + loader + "\"]");
         }
         String facetParam = "[" + String.join(",", facets) + "]";
-        String url = MODRINTH_API + "/search?limit=20&index=" + sort
+        String url = MODRINTH_API + "/search?limit=" + PAGE_SIZE + "&offset=" + offset + "&index=" + sort
                 + "&query=" + URLEncoder.encode(query, "UTF-8")
                 + "&facets=" + URLEncoder.encode(facetParam, "UTF-8");
 
@@ -461,7 +539,7 @@ public class ModManagerPanel extends CenterPanel {
         return list;
     }
 
-    private List<ProjectHit> searchCurseForge(String query, String type, String mcVer, String loader, String sort) throws IOException {
+    private List<ProjectHit> searchCurseForge(String query, String type, String mcVer, String loader, String sort, int index) throws IOException {
         int classId;
         switch (type) {
             case "modpack": classId = 4471; break;
@@ -479,7 +557,8 @@ public class ModManagerPanel extends CenterPanel {
         StringBuilder url = new StringBuilder(CURSEFORGE_API)
                 .append("/mods/search?gameId=432&classId=").append(classId)
                 .append("&sortField=").append(sortField)
-                .append("&sortOrder=desc&pageSize=20");
+                .append("&sortOrder=desc&pageSize=").append(PAGE_SIZE)
+                .append("&index=").append(index);
         if (!query.isEmpty()) {
             url.append("&searchFilter=").append(URLEncoder.encode(query, "UTF-8"));
         }
