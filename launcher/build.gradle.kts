@@ -134,6 +134,8 @@ fun writeMeta(file: File, content: Map<String, Any>) {
 }
 
 val processResources by tasks.getting(ProcessResources::class) {
+    // The meta written below names module jars by their git-derived version.
+    inputs.property("moduleVersion", project.moduleVersionProvider())
     inputs.property("productVersion", brand.version.get())
     inputs.property("shortBrand", brand.brand.get())
     inputs.property("fullBrand", brand.displayName.get())

@@ -162,6 +162,9 @@ dependencies {
 
 val collectLauncherLibsRepo by tasks.registering(Sync::class) {
     dependsOn(launcherLibraries)
+    // Module jars are versioned by git describe: without this the copies go
+    // stale after a commit and run.bat asks for jars that are not here.
+    inputs.property("moduleVersion", moduleVersionProvider())
     into(layout.buildDirectory.dir("launcherLibs"))
     launcherLibraries.resolvedConfiguration.resolvedArtifacts.forEach { artifact ->
         val path = with(artifact.moduleVersion.id) {

@@ -69,6 +69,10 @@ PORTABLE_WIN_ARCHITECTURES.forEach { pkg ->
 }
 
 val preparePortableBaseBuild by tasks.registering(Sync::class) {
+    dependsOn(launcherLibraries)
+    // Module jars are versioned by git describe; declare it so a normal build
+    // after a commit refreshes libraries/ instead of keeping old-hash copies.
+    inputs.property("moduleVersion", moduleVersionProvider())
     into(layout.buildDirectory.dir("portableBase/${brand.brand.get()}"))
 
     from(file("baseResources"))

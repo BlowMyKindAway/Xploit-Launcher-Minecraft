@@ -1,5 +1,6 @@
 package net.xploitlauncher.gradle
 
+import org.gradle.api.Project
 import org.gradle.api.file.*
 import org.gradle.api.provider.*
 import org.gradle.process.*
@@ -39,3 +40,18 @@ abstract class StdOutExecValueSource : ValueSource<String, StdOutExecValueSource
         }
     }
 }
+
+/**
+ * Version of this build's own modules (common, utils, dbus transport). It comes
+ * from `git describe`, so it changes with every commit. Tasks that copy those
+ * artifacts must declare it as an input: otherwise Gradle keeps an output built
+ * for the previous commit while the launcher meta already asks for the new
+ * version, and the launcher then fails to find its libraries.
+ */
+fun Project.moduleVersionProvider(): org.gradle.api.provider.Provider<String> =
+    providers.of(StdOutExecValueSource::class.java) {
+        parameters {
+            args("git", "describe", "--tags", "--always", "--match", "[0-9].*")
+            failureResult.set("detached")
+        }
+    }
