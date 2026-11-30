@@ -575,6 +575,51 @@ public class ModManagerPanel extends CenterPanel {
         });
     }
 
+    private boolean confirmInexactMatch(String project, String requested, String offered) {
+        return Alert.showQuestion("Install closest match?",
+                "No exact build of \"" + project + "\" was found for " + requested + ".\n\n"
+                        + "Closest available: " + offered + "\n\n"
+                        + "A build for a different loader or Minecraft version can crash your instance. Install it anyway?");
+    }
+
+    private static String describeTarget(String mcVer, String loader) {
+        if (mcVer.isEmpty() && loader.isEmpty()) {
+            return "this instance";
+        }
+        if (mcVer.isEmpty()) {
+            return "the " + loader + " loader";
+        }
+        return (loader.isEmpty() ? "" : loader + " on ") + "Minecraft " + mcVer;
+    }
+
+    private static String describeModrinthVersion(JsonObject version) {
+        String number = version.has("version_number") ? version.get("version_number").getAsString() : "unknown version";
+        return number + " (" + joinShort(version.getAsJsonArray("loaders"))
+                + ", MC " + joinShort(version.getAsJsonArray("game_versions")) + ")";
+    }
+
+    private static String describeCurseForgeFile(JsonObject file) {
+        String name = file.has("fileName") ? file.get("fileName").getAsString() : "unknown file";
+        return name + " (" + joinShort(file.getAsJsonArray("gameVersions")) + ")";
+    }
+
+    private static String joinShort(JsonArray array) {
+        if (array == null || array.size() == 0) {
+            return "unknown";
+        }
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < array.size() && i < 3; i++) {
+            if (i > 0) {
+                text.append(", ");
+            }
+            text.append(array.get(i).getAsString());
+        }
+        if (array.size() > 3) {
+            text.append("…");
+        }
+        return text.toString();
+    }
+
     private JsonObject pickModrinthVersion(ProjectHit hit, String mcVer, String loader) throws IOException {
         // Exact match first, then relax the filters one by one so a project without a
         // build for the selected loader/version still installs something usable.
@@ -604,12 +649,16 @@ public class ModManagerPanel extends CenterPanel {
             if (versions.size() == 0) {
                 continue;
             }
+            JsonObject candidate = versions.get(0).getAsJsonObject();
             if (!version.equals(mcVer) || !modLoader.equals(loader)) {
-                setStatus("No exact build for " + hit.title + "; using closest match"
-                        + (version.isEmpty() ? "" : " for MC " + version)
-                        + (modLoader.isEmpty() ? "" : " (" + modLoader + ")"));
+                // A build for another loader or MC version can break the instance,
+                // so it is only installed after an explicit confirmation.
+                if (!confirmInexactMatch(hit.title, describeTarget(mcVer, loader), describeModrinthVersion(candidate))) {
+                    return null;
+                }
+                setStatus("Installing closest match for " + hit.title + "...");
             }
-            return versions.get(0).getAsJsonObject();
+            return candidate;
         }
         throw new IOException("No Modrinth build found for " + hit.title
                 + (mcVer.isEmpty() ? "" : " (MC " + mcVer + ")")
@@ -618,6 +667,11 @@ public class ModManagerPanel extends CenterPanel {
 
     private void installFromModrinth(ProjectHit hit, String mcVer, String loader) throws IOException {
         JsonObject latest = pickModrinthVersion(hit, mcVer, loader);
+        if (latest == null) {
+            setStatus("Install cancelled: no exact build for " + hit.title
+                    + " (" + describeTarget(mcVer, loader) + ")");
+            return;
+        }
         JsonArray files = latest.getAsJsonArray("files");
         if (files.size() == 0) {
             throw new IOException("No downloadable files in latest version.");
@@ -680,10 +734,14 @@ public class ModManagerPanel extends CenterPanel {
             if (files == null || files.size() == 0) {
                 continue;
             }
+            JsonObject candidate = files.get(0).getAsJsonObject();
             if (!attempt[0].equals(mcVer) || !attempt[1].equals(loaderParam)) {
-                setStatus("No exact CurseForge build for " + hit.title + "; using closest match");
+                if (!confirmInexactMatch(hit.title, describeTarget(mcVer, loader), describeCurseForgeFile(candidate))) {
+                    return null;
+                }
+                setStatus("Installing closest match for " + hit.title + "...");
             }
-            return files.get(0).getAsJsonObject();
+            return candidate;
         }
         throw new IOException("No CurseForge file found for " + hit.title
                 + (mcVer.isEmpty() ? "" : " (MC " + mcVer + ")")
@@ -692,6 +750,11 @@ public class ModManagerPanel extends CenterPanel {
 
     private void installFromCurseForge(ProjectHit hit, String mcVer, String loader) throws IOException {
         JsonObject fileObj = pickCurseForgeFile(hit, mcVer, loader);
+        if (fileObj == null) {
+            setStatus("Install cancelled: no exact build for " + hit.title
+                    + " (" + describeTarget(mcVer, loader) + ")");
+            return;
+        }
         long fileId = fileObj.get("id").getAsLong();
         String filename = fileObj.get("fileName").getAsString();
         String downloadUrl = fileObj.has("downloadUrl") && !fileObj.get("downloadUrl").isJsonNull()
