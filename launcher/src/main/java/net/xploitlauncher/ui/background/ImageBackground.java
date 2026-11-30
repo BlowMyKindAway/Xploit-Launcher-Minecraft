@@ -209,6 +209,15 @@ public final class ImageBackground extends JComponent implements ISwingBackgroun
             }
         }
         if (defaultImage == null) {
+            try (InputStream bgIn = ImageBackground.class.getResourceAsStream("/net/xploitlauncher/ui/background/pixel-wallpaper.png")) {
+                if (bgIn != null) {
+                    defaultImage = ImageIO.read(bgIn);
+                }
+            } catch (Exception e) {
+                log.warn("Could not load pixel-wallpaper.png, falling back to default", e);
+            }
+        }
+        if (defaultImage == null) {
             defaultImage = Images.loadImageByName(defaultImageName);
         }
     }

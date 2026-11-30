@@ -1,0 +1,1051 @@
+package net.xploitlauncher.ui.mods;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import lombok.extern.slf4j.Slf4j;
+import net.minecraft.launcher.updater.VersionSyncInfo;
+import net.xploitlauncher.mods.FpsBoosterService;
+import net.xploitlauncher.ui.alert.Alert;
+import net.xploitlauncher.ui.center.CenterPanel;
+import net.xploitlauncher.ui.images.Images;
+import net.xploitlauncher.ui.scenes.DefaultScene;
+import net.xploitlauncher.util.OS;
+import net.xploitlauncher.util.SwingUtil;
+import net.xploitlauncher.util.async.AsyncThread;
+
+import javax.imageio.ImageIO;
+import javax.swing.*;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import java.awt.*;
+import java.awt.image.BufferedImage;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+@Slf4j
+public class ModManagerPanel extends CenterPanel {
+    private static final String MODRINTH_API = "https://api.modrinth.com/v2";
+    private static final String CURSEFORGE_API = "https://api.curse.tools/v1/cf";
+
+    private final DefaultScene scene;
+    private final JLabel statusLabel;
+    private final JLabel targetBadge;
+
+    // Browser tab components
+    private final JTextField searchField;
+    private final JComboBox<String> sourceCombo;
+    private final JComboBox<String> typeCombo;
+    private final JComboBox<String> loaderCombo;
+    private final JComboBox<String> sortCombo;
+    private final JTextField mcVersionField;
+    private final DefaultListModel<ProjectHit> searchModel;
+    private final JList<ProjectHit> searchList;
+    private final JButton searchBtn;
+    private final JButton installBtn;
+    private final Map<String, ImageIcon> iconCache = new ConcurrentHashMap<>();
+    private final ImageIcon placeholderIcon = createPlaceholderIcon();
+    private boolean initialSearchDone = false;
+
+    // Folder manager & FPS Booster components
+    private final JComboBox<String> folderCombo;
+    private final DefaultListModel<FileEntry> folderModel;
+    private final JList<FileEntry> folderList;
+    private final JCheckBox autoFpsCheck;
+    private final JButton syncFpsBtn;
+
+    public ModManagerPanel(DefaultScene scene) {
+        super(settingsTheme, new Insets(8, 12, 10, 12));
+        this.scene = scene;
+        setLayout(new BorderLayout(0, SwingUtil.magnify(8)));
+
+        // Header bar
+        JPanel header = new JPanel(new BorderLayout(8, 0));
+        header.setOpaque(false);
+
+        JPanel titleGroup = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        titleGroup.setOpaque(false);
+        JLabel title = new JLabel("Modpack & Content Manager");
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 15f));
+        title.setForeground(new Color(240, 242, 246));
+
+        targetBadge = new JLabel();
+        targetBadge.setFont(targetBadge.getFont().deriveFont(11.5f));
+        targetBadge.setForeground(new Color(110, 231, 183));
+        titleGroup.add(title);
+        titleGroup.add(targetBadge);
+
+        JButton closeBtn = new JButton(Images.getIcon24("home"));
+        closeBtn.setFocusable(false);
+        closeBtn.setToolTipText("Back to Home");
+        closeBtn.addActionListener(e -> scene.setSidePanel(null));
+
+        header.add(titleGroup, BorderLayout.WEST);
+        header.add(closeBtn, BorderLayout.EAST);
+        add(header, BorderLayout.NORTH);
+
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.setOpaque(false);
+
+        // --- TAB 1: Modrinth & CurseForge Browser ---
+        JPanel modrinthTab = new JPanel(new BorderLayout(0, SwingUtil.magnify(6)));
+        modrinthTab.setOpaque(false);
+
+        JPanel searchBar = new JPanel(new GridBagLayout());
+        searchBar.setOpaque(false);
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(2, 2, 2, 4);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        searchField = new JTextField();
+        searchField.setToolTipText("Search Modrinth & CurseForge (e.g. Sodium, Iris, Cobblemon...)");
+        searchField.addActionListener(e -> performSearch());
+
+        sourceCombo = new JComboBox<>(new String[]{"Both", "Modrinth", "CurseForge"});
+        sourceCombo.setToolTipText("Source platform");
+        sourceCombo.addActionListener(e -> { if (initialSearchDone) performSearch(); });
+
+        typeCombo = new JComboBox<>(new String[]{"mod", "modpack", "shader", "resourcepack"});
+        typeCombo.addActionListener(e -> { if (initialSearchDone) performSearch(); });
+
+        loaderCombo = new JComboBox<>(new String[]{"Auto", "All", "Fabric", "Forge", "NeoForge", "Quilt"});
+        loaderCombo.setToolTipText("Modloader filter (Auto = match selected MC profile)");
+        loaderCombo.addActionListener(e -> { if (initialSearchDone) performSearch(); });
+
+        sortCombo = new JComboBox<>(new String[]{"downloads", "relevance", "updated", "newest"});
+        sortCombo.setToolTipText("Sort order");
+        sortCombo.addActionListener(e -> { if (initialSearchDone) performSearch(); });
+
+        mcVersionField = new JTextField(5);
+        mcVersionField.setToolTipText("MC version filter (auto-synced with selected profile)");
+        mcVersionField.addActionListener(e -> performSearch());
+
+        searchBtn = new JButton("Search");
+        searchBtn.setFocusable(false);
+        searchBtn.addActionListener(e -> performSearch());
+
+        // Row 0: Search input + Search button
+        gbc.gridy = 0;
+        gbc.gridx = 0; gbc.gridwidth = 5; gbc.weightx = 1.0; searchBar.add(searchField, gbc);
+        gbc.gridx = 5; gbc.gridwidth = 1; gbc.weightx = 0.0; searchBar.add(searchBtn, gbc);
+
+        // Row 1: Source | Type | Loader | Sort | MC Version
+        gbc.gridy = 1; gbc.gridwidth = 1;
+        gbc.gridx = 0; gbc.weightx = 0.22; searchBar.add(sourceCombo, gbc);
+        gbc.gridx = 1; gbc.weightx = 0.22; searchBar.add(typeCombo, gbc);
+        gbc.gridx = 2; gbc.weightx = 0.22; searchBar.add(loaderCombo, gbc);
+        gbc.gridx = 3; gbc.weightx = 0.20; searchBar.add(sortCombo, gbc);
+        gbc.gridx = 4; gbc.gridwidth = 2; gbc.weightx = 0.14; searchBar.add(mcVersionField, gbc);
+
+        searchModel = new DefaultListModel<>();
+        searchList = new JList<>(searchModel);
+        searchList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        searchList.setCellRenderer(new ProjectCellRenderer(iconCache, placeholderIcon));
+
+        JScrollPane searchScroll = new JScrollPane(searchList);
+        searchScroll.setPreferredSize(new Dimension(560, 310));
+
+        JPanel modrinthActions = new JPanel(new BorderLayout(6, 0));
+        modrinthActions.setOpaque(false);
+
+        autoFpsCheck = new JCheckBox("Auto-install & recover FPS mods", FpsBoosterService.isAutoEnabled());
+        autoFpsCheck.setOpaque(false);
+        autoFpsCheck.addActionListener(e -> FpsBoosterService.setAutoEnabled(autoFpsCheck.isSelected()));
+
+        JPanel rightBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        rightBtns.setOpaque(false);
+
+        syncFpsBtn = new JButton("Sync / Recover FPS Mods");
+        syncFpsBtn.setFocusable(false);
+        syncFpsBtn.addActionListener(e -> syncFpsModsNow());
+
+        installBtn = new JButton("Install Selected");
+        installBtn.setFocusable(false);
+        installBtn.setFont(installBtn.getFont().deriveFont(Font.BOLD));
+        installBtn.addActionListener(e -> installSelectedModrinth());
+
+        rightBtns.add(syncFpsBtn);
+        rightBtns.add(installBtn);
+
+        modrinthActions.add(autoFpsCheck, BorderLayout.WEST);
+        modrinthActions.add(rightBtns, BorderLayout.EAST);
+
+        modrinthTab.add(searchBar, BorderLayout.NORTH);
+        modrinthTab.add(searchScroll, BorderLayout.CENTER);
+        modrinthTab.add(modrinthActions, BorderLayout.SOUTH);
+
+        // --- TAB 2: Folder & Local/URL Manager ---
+        JPanel folderTab = new JPanel(new BorderLayout(0, SwingUtil.magnify(6)));
+        folderTab.setOpaque(false);
+
+        JPanel folderBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        folderBar.setOpaque(false);
+        folderCombo = new JComboBox<>(new String[]{"mods", "config", "shaderpacks", "resourcepacks"});
+        folderCombo.addActionListener(e -> refreshFolderList());
+
+        JButton refreshFilesBtn = new JButton("Refresh");
+        refreshFilesBtn.setFocusable(false);
+        refreshFilesBtn.addActionListener(e -> refreshFolderList());
+
+        JButton openFolderBtn = new JButton("Open Folder");
+        openFolderBtn.setFocusable(false);
+        openFolderBtn.addActionListener(e -> OS.openFolder(getTargetFolder((String) folderCombo.getSelectedItem())));
+
+        folderBar.add(new JLabel("Folder:"));
+        folderBar.add(folderCombo);
+        folderBar.add(refreshFilesBtn);
+        folderBar.add(openFolderBtn);
+
+        folderModel = new DefaultListModel<>();
+        folderList = new JList<>(folderModel);
+        folderList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+
+        JPanel folderActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        folderActions.setOpaque(false);
+
+        JButton toggleBtn = new JButton("Enable / Disable");
+        toggleBtn.setFocusable(false);
+        toggleBtn.addActionListener(e -> toggleSelectedFile());
+
+        JButton deleteBtn = new JButton("Delete");
+        deleteBtn.setFocusable(false);
+        deleteBtn.addActionListener(e -> deleteSelectedFile());
+
+        JButton localInstallBtn = new JButton("Install Local (.jar/.zip/.mrpack)");
+        localInstallBtn.setFocusable(false);
+        localInstallBtn.addActionListener(e -> installLocalFile());
+
+        JButton urlInstallBtn = new JButton("Install from URL");
+        urlInstallBtn.setFocusable(false);
+        urlInstallBtn.addActionListener(e -> installFromUrl());
+
+        folderActions.add(toggleBtn);
+        folderActions.add(deleteBtn);
+        folderActions.add(localInstallBtn);
+        folderActions.add(urlInstallBtn);
+
+        folderTab.add(folderBar, BorderLayout.NORTH);
+        folderTab.add(new JScrollPane(folderList), BorderLayout.CENTER);
+        folderTab.add(folderActions, BorderLayout.SOUTH);
+
+        tabs.addTab("Modrinth & CurseForge", modrinthTab);
+        tabs.addTab("Folders & Local / URL", folderTab);
+        tabs.addChangeListener(e -> {
+            syncTargetFromLoginForm();
+            if (tabs.getSelectedIndex() == 1) {
+                refreshFolderList();
+            }
+        });
+
+        add(tabs, BorderLayout.CENTER);
+
+        statusLabel = new JLabel("Ready");
+        statusLabel.setForeground(new Color(156, 163, 175));
+        statusLabel.setFont(statusLabel.getFont().deriveFont(11.5f));
+        add(statusLabel, BorderLayout.SOUTH);
+
+        syncTargetFromLoginForm();
+        refreshFolderList();
+        scene.loginForm.versions.addItemListener(e -> {
+            if (e.getStateChange() == java.awt.event.ItemEvent.SELECTED) {
+                syncTargetFromLoginForm();
+            }
+        });
+    }
+
+    @Override
+    public void setVisible(boolean aFlag) {
+        if (aFlag) {
+            syncTargetFromLoginForm();
+            refreshFolderList();
+            if (!initialSearchDone) {
+                initialSearchDone = true;
+                performSearch();
+            }
+        }
+        super.setVisible(aFlag);
+    }
+
+    private FpsBoosterService.TargetInfo getSelectedTarget() {
+        VersionSyncInfo syncInfo = scene.loginForm.versions.getVersion();
+        return FpsBoosterService.detectTarget(syncInfo);
+    }
+
+    private void syncTargetFromLoginForm() {
+        FpsBoosterService.TargetInfo target = getSelectedTarget();
+        if (target.mcVersion != null && !target.mcVersion.isEmpty()) {
+            mcVersionField.setText(target.mcVersion);
+            targetBadge.setText("[" + target.loader + " · " + target.mcVersion + "]");
+        } else {
+            targetBadge.setText("[vanilla]");
+        }
+        setStatus("Target: " + target.loader + " " + target.mcVersion + " — Dir: " + getGameDir().getAbsolutePath());
+    }
+
+    private File getGameDir() {
+        return FpsBoosterService.resolveGameDir(scene.loginForm.versions.getVersion());
+    }
+
+    private File getTargetFolder(String subFolder) {
+        File dir = new File(getGameDir(), subFolder);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void setStatus(String text) {
+        SwingUtilities.invokeLater(() -> statusLabel.setText(text));
+    }
+
+    private void syncFpsModsNow() {
+        VersionSyncInfo syncInfo = scene.loginForm.versions.getVersion();
+        FpsBoosterService.TargetInfo target = FpsBoosterService.detectTarget(syncInfo);
+        if (!target.isModded()) {
+            Alert.showWarning("FPS Booster", "Select a modded version (Fabric, Forge, NeoForge, or Quilt) first.");
+            return;
+        }
+        syncFpsBtn.setEnabled(false);
+        setStatus("Checking & recovering FPS mods for " + target.loader + " " + target.mcVersion + "...");
+        AsyncThread.execute(() -> {
+            try {
+                int count = FpsBoosterService.ensureFpsMods(target, getGameDir(), this::setStatus);
+                setStatus(count > 0
+                        ? "Installed/recovered " + count + " FPS booster mod(s) for " + target.loader + " " + target.mcVersion
+                        : "All FPS booster mods already present for " + target.loader + " " + target.mcVersion);
+                SwingUtilities.invokeLater(this::refreshFolderList);
+            } finally {
+                SwingUtilities.invokeLater(() -> syncFpsBtn.setEnabled(true));
+            }
+        });
+    }
+
+    private String resolveEffectiveLoader() {
+        String sel = (String) loaderCombo.getSelectedItem();
+        if (sel == null || "Auto".equals(sel)) {
+            FpsBoosterService.TargetInfo target = getSelectedTarget();
+            return target.isModded() ? target.loader : "";
+        }
+        if ("All".equals(sel)) {
+            return "";
+        }
+        return sel.toLowerCase();
+    }
+
+    private void performSearch() {
+        if (mcVersionField.getText().trim().isEmpty()) {
+            syncTargetFromLoginForm();
+        }
+        String query = searchField.getText().trim();
+        String source = (String) sourceCombo.getSelectedItem();
+        String type = (String) typeCombo.getSelectedItem();
+        String mcVer = mcVersionField.getText().trim();
+        String loader = resolveEffectiveLoader();
+        String sort = (String) sortCombo.getSelectedItem();
+
+        searchBtn.setEnabled(false);
+        setStatus("Searching " + source + (loader.isEmpty() ? "" : " (" + loader + ")") + "...");
+
+        AsyncThread.execute(() -> {
+            List<ProjectHit> results = new ArrayList<>();
+            StringBuilder errors = new StringBuilder();
+
+            if ("Both".equals(source) || "Modrinth".equals(source)) {
+                try {
+                    results.addAll(searchModrinth(query, type, mcVer, loader, sort));
+                } catch (Exception ex) {
+                    log.warn("Modrinth search failed", ex);
+                    errors.append("Modrinth: ").append(ex.getMessage()).append(" ");
+                }
+            }
+
+            if ("Both".equals(source) || "CurseForge".equals(source)) {
+                try {
+                    results.addAll(searchCurseForge(query, type, mcVer, loader, sort));
+                } catch (Exception ex) {
+                    log.warn("CurseForge search failed", ex);
+                    errors.append("CurseForge: ").append(ex.getMessage());
+                }
+            }
+
+            if ("Both".equals(source) && ("downloads".equals(sort) || "relevance".equals(sort))) {
+                results.sort(Comparator.comparingLong((ProjectHit h) -> h.downloads).reversed());
+            }
+
+            String errText = errors.toString().trim();
+            SwingUtilities.invokeLater(() -> {
+                searchModel.clear();
+                for (ProjectHit hit : results) {
+                    searchModel.addElement(hit);
+                    loadIconAsync(hit.iconUrl);
+                }
+                if (results.isEmpty() && !errText.isEmpty()) {
+                    setStatus("Search failed: " + errText);
+                } else {
+                    setStatus("Found " + results.size() + " compatible result(s)"
+                            + (loader.isEmpty() ? "" : " for " + loader)
+                            + (mcVer.isEmpty() ? "" : " " + mcVer) + ".");
+                }
+                searchBtn.setEnabled(true);
+            });
+        });
+    }
+
+    private List<ProjectHit> searchModrinth(String query, String type, String mcVer, String loader, String sort) throws IOException {
+        List<String> facets = new ArrayList<>();
+        facets.add("[\"project_type:" + type + "\"]");
+        if (!mcVer.isEmpty()) {
+            facets.add("[\"versions:" + mcVer + "\"]");
+        }
+        if (!loader.isEmpty() && ("mod".equals(type) || "modpack".equals(type))) {
+            facets.add("[\"categories:" + loader + "\"]");
+        }
+        String facetParam = "[" + String.join(",", facets) + "]";
+        String url = MODRINTH_API + "/search?limit=20&index=" + sort
+                + "&query=" + URLEncoder.encode(query, "UTF-8")
+                + "&facets=" + URLEncoder.encode(facetParam, "UTF-8");
+
+        String json = FpsBoosterService.httpGetString(url);
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray hits = root.getAsJsonArray("hits");
+
+        List<ProjectHit> list = new ArrayList<>();
+        for (JsonElement el : hits) {
+            JsonObject obj = el.getAsJsonObject();
+            String iconUrl = obj.has("icon_url") && !obj.get("icon_url").isJsonNull()
+                    ? obj.get("icon_url").getAsString()
+                    : "";
+            List<String> cats = new ArrayList<>();
+            if (obj.has("display_categories") && obj.get("display_categories").isJsonArray()) {
+                for (JsonElement c : obj.getAsJsonArray("display_categories")) {
+                    if (cats.size() < 4) {
+                        cats.add(c.getAsString());
+                    }
+                }
+            }
+            list.add(new ProjectHit(
+                    "Modrinth",
+                    obj.get("project_id").getAsString(),
+                    obj.get("title").getAsString(),
+                    obj.has("author") ? obj.get("author").getAsString() : "unknown",
+                    obj.has("description") ? obj.get("description").getAsString() : "",
+                    obj.has("downloads") ? obj.get("downloads").getAsLong() : 0L,
+                    type,
+                    iconUrl,
+                    cats
+            ));
+        }
+        return list;
+    }
+
+    private List<ProjectHit> searchCurseForge(String query, String type, String mcVer, String loader, String sort) throws IOException {
+        int classId;
+        switch (type) {
+            case "modpack": classId = 4471; break;
+            case "shader": classId = 6552; break;
+            case "resourcepack": classId = 12; break;
+            default: classId = 6; break;
+        }
+        int sortField;
+        switch (sort) {
+            case "relevance": sortField = 2; break;
+            case "updated": sortField = 3; break;
+            case "newest": sortField = 1; break;
+            default: sortField = 6; break;
+        }
+        StringBuilder url = new StringBuilder(CURSEFORGE_API)
+                .append("/mods/search?gameId=432&classId=").append(classId)
+                .append("&sortField=").append(sortField)
+                .append("&sortOrder=desc&pageSize=20");
+        if (!query.isEmpty()) {
+            url.append("&searchFilter=").append(URLEncoder.encode(query, "UTF-8"));
+        }
+        if (!mcVer.isEmpty()) {
+            url.append("&gameVersion=").append(URLEncoder.encode(mcVer, "UTF-8"));
+        }
+        int loaderType = curseForgeLoaderId(loader);
+        if (loaderType > 0 && ("mod".equals(type) || "modpack".equals(type))) {
+            url.append("&modLoaderType=").append(loaderType);
+        }
+
+        String json = FpsBoosterService.httpGetString(url.toString());
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray data = root.getAsJsonArray("data");
+        List<ProjectHit> list = new ArrayList<>();
+        if (data == null) {
+            return list;
+        }
+        for (JsonElement el : data) {
+            JsonObject obj = el.getAsJsonObject();
+            String author = "unknown";
+            if (obj.has("authors") && obj.get("authors").isJsonArray() && obj.getAsJsonArray("authors").size() > 0) {
+                author = obj.getAsJsonArray("authors").get(0).getAsJsonObject().get("name").getAsString();
+            }
+            String iconUrl = "";
+            if (obj.has("logo") && obj.get("logo").isJsonObject()) {
+                JsonObject logo = obj.getAsJsonObject("logo");
+                if (logo.has("thumbnailUrl") && !logo.get("thumbnailUrl").isJsonNull()) {
+                    iconUrl = logo.get("thumbnailUrl").getAsString();
+                } else if (logo.has("url") && !logo.get("url").isJsonNull()) {
+                    iconUrl = logo.get("url").getAsString();
+                }
+            }
+            List<String> cats = new ArrayList<>();
+            if (obj.has("categories") && obj.get("categories").isJsonArray()) {
+                for (JsonElement c : obj.getAsJsonArray("categories")) {
+                    if (cats.size() < 4 && c.isJsonObject() && c.getAsJsonObject().has("name")) {
+                        cats.add(c.getAsJsonObject().get("name").getAsString().toLowerCase());
+                    }
+                }
+            }
+            list.add(new ProjectHit(
+                    "CurseForge",
+                    String.valueOf(obj.get("id").getAsInt()),
+                    obj.get("name").getAsString(),
+                    author,
+                    obj.has("summary") && !obj.get("summary").isJsonNull() ? obj.get("summary").getAsString() : "",
+                    obj.has("downloadCount") ? obj.get("downloadCount").getAsLong() : 0L,
+                    type,
+                    iconUrl,
+                    cats
+            ));
+        }
+        return list;
+    }
+
+    private static int curseForgeLoaderId(String loader) {
+        if (loader == null) return 0;
+        switch (loader.toLowerCase()) {
+            case "forge": return 1;
+            case "fabric": return 4;
+            case "quilt": return 5;
+            case "neoforge": return 6;
+            default: return 0;
+        }
+    }
+
+    private void installSelectedModrinth() {
+        ProjectHit hit = searchList.getSelectedValue();
+        if (hit == null) {
+            Alert.showWarning("Install", "Select a project from the list first.");
+            return;
+        }
+        String mcVer = mcVersionField.getText().trim();
+        String loader = resolveEffectiveLoader();
+        boolean filterLoader = !loader.isEmpty() && ("mod".equals(hit.projectType) || "modpack".equals(hit.projectType));
+
+        installBtn.setEnabled(false);
+        setStatus("Fetching compatible version from " + hit.source + " for " + hit.title + "...");
+
+        AsyncThread.execute(() -> {
+            try {
+                if ("CurseForge".equals(hit.source)) {
+                    installFromCurseForge(hit, mcVer, filterLoader ? loader : "");
+                } else {
+                    installFromModrinth(hit, mcVer, filterLoader ? loader : "");
+                }
+                SwingUtilities.invokeLater(this::refreshFolderList);
+            } catch (Exception ex) {
+                log.warn("Install failed", ex);
+                setStatus("Install failed: " + ex.getMessage());
+                SwingUtilities.invokeLater(() -> Alert.showError("Install Failed", ex.getMessage()));
+            } finally {
+                SwingUtilities.invokeLater(() -> installBtn.setEnabled(true));
+            }
+        });
+    }
+
+    private void installFromModrinth(ProjectHit hit, String mcVer, String loader) throws IOException {
+        StringBuilder url = new StringBuilder(MODRINTH_API + "/project/" + hit.projectId + "/version?");
+        if (!mcVer.isEmpty()) {
+            url.append("game_versions=").append(URLEncoder.encode("[\"" + mcVer + "\"]", "UTF-8")).append("&");
+        }
+        if (!loader.isEmpty()) {
+            url.append("loaders=").append(URLEncoder.encode("[\"" + loader + "\"]", "UTF-8")).append("&");
+        }
+        String json = FpsBoosterService.httpGetString(url.toString());
+        JsonArray versions = JsonParser.parseString(json).getAsJsonArray();
+        if (versions.size() == 0) {
+            throw new IOException("No compatible Modrinth version found for " + hit.title
+                    + (mcVer.isEmpty() ? "" : " (" + (loader.isEmpty() ? "" : loader + " ") + mcVer + ")"));
+        }
+
+        JsonObject latest = versions.get(0).getAsJsonObject();
+        JsonArray files = latest.getAsJsonArray("files");
+        if (files.size() == 0) {
+            throw new IOException("No downloadable files in latest version.");
+        }
+        JsonObject primaryFile = files.get(0).getAsJsonObject();
+        for (JsonElement f : files) {
+            JsonObject fo = f.getAsJsonObject();
+            if (fo.has("primary") && fo.get("primary").getAsBoolean()) {
+                primaryFile = fo;
+                break;
+            }
+        }
+
+        String downloadUrl = primaryFile.get("url").getAsString();
+        String filename = primaryFile.get("filename").getAsString();
+
+        if ("modpack".equals(hit.projectType) || filename.endsWith(".mrpack")) {
+            File tmpPack = File.createTempFile("xploit-pack-", ".mrpack");
+            try {
+                setStatus("Downloading modpack " + filename + "...");
+                FpsBoosterService.downloadFile(downloadUrl, tmpPack);
+                installMrpack(tmpPack);
+            } finally {
+                tmpPack.delete();
+            }
+        } else {
+            String folderName = folderForProjectType(hit.projectType);
+            File dest = new File(getTargetFolder(folderName), filename);
+            setStatus("Downloading " + filename + " to " + folderName + "/...");
+            FpsBoosterService.downloadFile(downloadUrl, dest);
+            setStatus("Installed " + filename + " into " + folderName + "/");
+        }
+    }
+
+    private void installFromCurseForge(ProjectHit hit, String mcVer, String loader) throws IOException {
+        StringBuilder url = new StringBuilder(CURSEFORGE_API + "/mods/" + hit.projectId + "/files?pageSize=10");
+        if (!mcVer.isEmpty()) {
+            url.append("&gameVersion=").append(URLEncoder.encode(mcVer, "UTF-8"));
+        }
+        int loaderId = curseForgeLoaderId(loader);
+        if (loaderId > 0) {
+            url.append("&modLoaderType=").append(loaderId);
+        }
+        String json = FpsBoosterService.httpGetString(url.toString());
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray files = root.getAsJsonArray("data");
+        if (files == null || files.size() == 0) {
+            throw new IOException("No compatible CurseForge file found for " + hit.title
+                    + (mcVer.isEmpty() ? "" : " (" + (loader.isEmpty() ? "" : loader + " ") + mcVer + ")"));
+        }
+
+        JsonObject fileObj = files.get(0).getAsJsonObject();
+        long fileId = fileObj.get("id").getAsLong();
+        String filename = fileObj.get("fileName").getAsString();
+        String downloadUrl = fileObj.has("downloadUrl") && !fileObj.get("downloadUrl").isJsonNull()
+                ? fileObj.get("downloadUrl").getAsString()
+                : String.format("https://edge.forgecdn.net/files/%d/%d/%s",
+                        fileId / 1000, fileId % 1000, URLEncoder.encode(filename, "UTF-8").replace("+", "%20"));
+
+        if ("modpack".equals(hit.projectType)) {
+            File tmpPack = File.createTempFile("xploit-cfpack-", ".zip");
+            try {
+                setStatus("Downloading CurseForge modpack " + filename + "...");
+                FpsBoosterService.downloadFile(downloadUrl, tmpPack);
+                installCurseForgePack(tmpPack);
+            } finally {
+                tmpPack.delete();
+            }
+        } else {
+            String folderName = folderForProjectType(hit.projectType);
+            File dest = new File(getTargetFolder(folderName), filename);
+            setStatus("Downloading " + filename + " to " + folderName + "/...");
+            FpsBoosterService.downloadFile(downloadUrl, dest);
+            setStatus("Installed " + filename + " into " + folderName + "/");
+        }
+    }
+
+    private void installCurseForgePack(File zipFile) throws IOException {
+        File gameDir = getGameDir();
+        Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
+        JsonObject manifest = null;
+
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                if ("manifest.json".equals(name)) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = zis.read(buf)) != -1) {
+                        baos.write(buf, 0, r);
+                    }
+                    manifest = JsonParser.parseString(new String(baos.toByteArray(), StandardCharsets.UTF_8)).getAsJsonObject();
+                } else if (name.startsWith("overrides/") && !entry.isDirectory()) {
+                    String rel = name.substring("overrides/".length());
+                    Path outPath = gamePath.resolve(rel).normalize();
+                    if (!outPath.startsWith(gamePath)) {
+                        throw new IOException("Blocked unsafe zip entry: " + name);
+                    }
+                    Files.createDirectories(outPath.getParent());
+                    Files.copy(zis, outPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+                zis.closeEntry();
+            }
+        }
+
+        if (manifest != null && manifest.has("files")) {
+            JsonArray files = manifest.getAsJsonArray("files");
+            File modsDir = getTargetFolder("mods");
+            int total = files.size();
+            for (int i = 0; i < total; i++) {
+                JsonObject f = files.get(i).getAsJsonObject();
+                long pid = f.get("projectID").getAsLong();
+                long fid = f.get("fileID").getAsLong();
+                try {
+                    String fJson = FpsBoosterService.httpGetString(CURSEFORGE_API + "/mods/" + pid + "/files/" + fid);
+                    JsonObject fData = JsonParser.parseString(fJson).getAsJsonObject().getAsJsonObject("data");
+                    String fname = fData.get("fileName").getAsString();
+                    String dl = fData.has("downloadUrl") && !fData.get("downloadUrl").isJsonNull()
+                            ? fData.get("downloadUrl").getAsString()
+                            : String.format("https://edge.forgecdn.net/files/%d/%d/%s",
+                                    fid / 1000, fid % 1000, URLEncoder.encode(fname, "UTF-8").replace("+", "%20"));
+                    setStatus(String.format("Downloading mod %d/%d: %s", i + 1, total, fname));
+                    FpsBoosterService.downloadFile(dl, new File(modsDir, fname));
+                } catch (Exception ex) {
+                    log.warn("Skipped CurseForge pack file {}:{}", pid, fid, ex);
+                }
+            }
+        }
+        setStatus("CurseForge modpack installed into " + gameDir.getName() + "/");
+    }
+
+    private String folderForProjectType(String type) {
+        switch (type) {
+            case "shader":
+                return "shaderpacks";
+            case "resourcepack":
+                return "resourcepacks";
+            default:
+                return "mods";
+        }
+    }
+
+    private void installMrpack(File mrpackFile) throws IOException {
+        File gameDir = getGameDir();
+        Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
+        JsonObject index = null;
+
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(mrpackFile))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                if ("modrinth.index.json".equals(name)) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = zis.read(buf)) != -1) {
+                        baos.write(buf, 0, r);
+                    }
+                    index = JsonParser.parseString(new String(baos.toByteArray(), StandardCharsets.UTF_8)).getAsJsonObject();
+                } else if (name.startsWith("overrides/") && !entry.isDirectory()) {
+                    String rel = name.substring("overrides/".length());
+                    Path outPath = gamePath.resolve(rel).normalize();
+                    if (!outPath.startsWith(gamePath)) {
+                        throw new IOException("Blocked unsafe zip entry: " + name);
+                    }
+                    Files.createDirectories(outPath.getParent());
+                    Files.copy(zis, outPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+                zis.closeEntry();
+            }
+        }
+
+        if (index != null && index.has("files")) {
+            JsonArray files = index.getAsJsonArray("files");
+            int total = files.size();
+            for (int i = 0; i < total; i++) {
+                JsonObject f = files.get(i).getAsJsonObject();
+                String relPath = f.get("path").getAsString();
+                JsonArray downloads = f.getAsJsonArray("downloads");
+                if (downloads == null || downloads.size() == 0) {
+                    continue;
+                }
+                Path outPath = gamePath.resolve(relPath).normalize();
+                if (!outPath.startsWith(gamePath)) {
+                    throw new IOException("Blocked unsafe modpack path: " + relPath);
+                }
+                Files.createDirectories(outPath.getParent());
+                setStatus(String.format("Downloading modpack file %d/%d: %s", i + 1, total, outPath.getFileName()));
+                FpsBoosterService.downloadFile(downloads.get(0).getAsString(), outPath.toFile());
+            }
+        }
+        setStatus("Modpack installed successfully into " + gameDir.getName() + "/");
+    }
+
+    private void refreshFolderList() {
+        String selected = (String) folderCombo.getSelectedItem();
+        if (selected == null) {
+            selected = "mods";
+        }
+        File dir = getTargetFolder(selected);
+        File[] files = dir.listFiles();
+        folderModel.clear();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && !f.getName().startsWith(".")) {
+                    folderModel.addElement(new FileEntry(f));
+                }
+            }
+        }
+    }
+
+    private void toggleSelectedFile() {
+        FileEntry entry = folderList.getSelectedValue();
+        if (entry == null) {
+            return;
+        }
+        File file = entry.file;
+        String name = file.getName();
+        File target = name.endsWith(".disabled")
+                ? new File(file.getParentFile(), name.substring(0, name.length() - ".disabled".length()))
+                : new File(file.getParentFile(), name + ".disabled");
+        if (file.renameTo(target)) {
+            setStatus("Renamed to " + target.getName());
+            refreshFolderList();
+        } else {
+            Alert.showError("Rename Failed", "Could not toggle " + name);
+        }
+    }
+
+    private void deleteSelectedFile() {
+        FileEntry entry = folderList.getSelectedValue();
+        if (entry == null) {
+            return;
+        }
+        if (Alert.showQuestion("Delete File", "Delete " + entry.file.getName() + "?")) {
+            if (entry.file.delete()) {
+                setStatus("Deleted " + entry.file.getName());
+                refreshFolderList();
+            } else {
+                Alert.showError("Delete Failed", "Could not delete " + entry.file.getName());
+            }
+        }
+    }
+
+    private void installLocalFile() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setFileFilter(new FileNameExtensionFilter("Mod / Pack Files (.jar, .zip, .mrpack)", "jar", "zip", "mrpack"));
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        File src = chooser.getSelectedFile();
+        String folder = (String) folderCombo.getSelectedItem();
+        AsyncThread.execute(() -> {
+            try {
+                if (src.getName().endsWith(".mrpack")) {
+                    installMrpack(src);
+                } else {
+                    File dest = new File(getTargetFolder(folder), src.getName());
+                    Files.copy(src.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    setStatus("Copied " + src.getName() + " to " + folder + "/");
+                }
+                SwingUtilities.invokeLater(this::refreshFolderList);
+            } catch (Exception ex) {
+                log.warn("Local install failed", ex);
+                setStatus("Install failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void installFromUrl() {
+        String input = JOptionPane.showInputDialog(
+                this,
+                "Paste direct download URL (.jar, .zip, or .mrpack):",
+                "Install from URL",
+                JOptionPane.PLAIN_MESSAGE
+        );
+        if (input == null || input.trim().isEmpty()) {
+            return;
+        }
+        String urlStr = input.trim();
+        String folder = (String) folderCombo.getSelectedItem();
+        setStatus("Downloading from URL...");
+
+        AsyncThread.execute(() -> {
+            try {
+                String cleanPath = urlStr.split("\\?")[0];
+                String name = cleanPath.substring(cleanPath.lastIndexOf('/') + 1);
+                if (name.isEmpty()) {
+                    name = "downloaded-mod.jar";
+                }
+                if (name.endsWith(".mrpack")) {
+                    File tmp = File.createTempFile("xploit-url-", ".mrpack");
+                    try {
+                        FpsBoosterService.downloadFile(urlStr, tmp);
+                        installMrpack(tmp);
+                    } finally {
+                        tmp.delete();
+                    }
+                } else {
+                    File dest = new File(getTargetFolder(folder), name);
+                    FpsBoosterService.downloadFile(urlStr, dest);
+                    setStatus("Installed " + name + " into " + folder + "/");
+                }
+                SwingUtilities.invokeLater(this::refreshFolderList);
+            } catch (Exception ex) {
+                log.warn("URL install failed", ex);
+                setStatus("URL install failed: " + ex.getMessage());
+                SwingUtilities.invokeLater(() -> Alert.showError("URL Install Failed", ex.getMessage()));
+            }
+        });
+    }
+
+    private void loadIconAsync(String iconUrl) {
+        if (iconUrl == null || iconUrl.isEmpty() || iconCache.containsKey(iconUrl)) {
+            return;
+        }
+        AsyncThread.execute(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(iconUrl).openConnection();
+                conn.setRequestProperty("User-Agent", "XploitLauncher/1.0");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                if (conn.getResponseCode() != 200) {
+                    return;
+                }
+                byte[] bytes;
+                try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[4096];
+                    int r;
+                    while ((r = is.read(buf)) != -1) {
+                        bos.write(buf, 0, r);
+                    }
+                    bytes = bos.toByteArray();
+                }
+                BufferedImage img = ImageIO.read(new ByteArrayInputStream(bytes));
+                if (img != null) {
+                    int size = SwingUtil.magnify(44);
+                    BufferedImage rounded = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D g2 = rounded.createGraphics();
+                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g2.setClip(new java.awt.geom.RoundRectangle2D.Float(0, 0, size, size, 10, 10));
+                    g2.drawImage(img, 0, 0, size, size, null);
+                    g2.dispose();
+                    iconCache.put(iconUrl, new ImageIcon(rounded));
+                    SwingUtilities.invokeLater(searchList::repaint);
+                }
+            } catch (Exception ex) {
+                log.debug("Failed to load icon: {}", iconUrl, ex);
+            }
+        });
+    }
+
+    private static ImageIcon createPlaceholderIcon() {
+        int size = SwingUtil.magnify(44);
+        BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(new Color(40, 44, 52));
+        g.fillRoundRect(0, 0, size, size, 10, 10);
+        g.dispose();
+        return new ImageIcon(img);
+    }
+
+    private static class ProjectHit {
+        final String source;
+        final String projectId;
+        final String title;
+        final String author;
+        final String description;
+        final long downloads;
+        final String projectType;
+        final String iconUrl;
+        final List<String> categories;
+
+        ProjectHit(String source, String projectId, String title, String author, String description,
+                   long downloads, String projectType, String iconUrl, List<String> categories) {
+            this.source = source;
+            this.projectId = projectId;
+            this.title = title;
+            this.author = author;
+            this.description = description;
+            this.downloads = downloads;
+            this.projectType = projectType;
+            this.iconUrl = iconUrl;
+            this.categories = categories;
+        }
+    }
+
+    private static class ProjectCellRenderer extends DefaultListCellRenderer {
+        private final Map<String, ImageIcon> iconCache;
+        private final ImageIcon placeholderIcon;
+
+        ProjectCellRenderer(Map<String, ImageIcon> iconCache, ImageIcon placeholderIcon) {
+            this.iconCache = iconCache;
+            this.placeholderIcon = placeholderIcon;
+        }
+
+        @Override
+        public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
+            JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+            if (value instanceof ProjectHit) {
+                ProjectHit hit = (ProjectHit) value;
+                ImageIcon icon = (hit.iconUrl != null && !hit.iconUrl.isEmpty())
+                        ? iconCache.getOrDefault(hit.iconUrl, placeholderIcon)
+                        : placeholderIcon;
+                label.setIcon(icon);
+                label.setIconTextGap(SwingUtil.magnify(12));
+                label.setVerticalAlignment(SwingConstants.CENTER);
+
+                String desc = hit.description.length() > 72 ? hit.description.substring(0, 72) + "..." : hit.description;
+                String dl = formatDownloads(hit.downloads);
+                String srcColor = "CurseForge".equals(hit.source) ? "#f97316" : "#6ee7b7";
+                StringBuilder tags = new StringBuilder();
+                tags.append("<span style='background-color:#1f2937;color:").append(srcColor).append(";'>&nbsp;")
+                    .append(hit.source).append("&nbsp;</span>&nbsp;");
+                for (String cat : hit.categories) {
+                    tags.append("<span style='background-color:#272b33;color:#cbd5e1;'>&nbsp;")
+                        .append(escapeHtml(cat))
+                        .append("&nbsp;</span>&nbsp;");
+                }
+                label.setText(String.format(
+                        "<html><b>%s</b> <span style='color:#9ca3af'>by %s</span> &nbsp;<span style='color:#6ee7b7'>%s</span><br>"
+                        + "<span style='color:#9ca3af'>%s</span><br>%s</html>",
+                        escapeHtml(hit.title), escapeHtml(hit.author), dl, escapeHtml(desc), tags));
+                label.setBorder(BorderFactory.createCompoundBorder(
+                        BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(255, 255, 255, 22)),
+                        BorderFactory.createEmptyBorder(6, 8, 6, 8)
+                ));
+            }
+            return label;
+        }
+
+        private static String formatDownloads(long count) {
+            if (count >= 1_000_000L) {
+                return String.format("%.1fM", count / 1_000_000.0);
+            }
+            if (count >= 1_000L) {
+                return String.format("%.1fK", count / 1_000.0);
+            }
+            return String.valueOf(count);
+        }
+
+        private static String escapeHtml(String s) {
+            return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        }
+    }
+
+    private static class FileEntry {
+        final File file;
+
+        FileEntry(File file) {
+            this.file = file;
+        }
+
+        @Override
+        public String toString() {
+            long kb = Math.max(1, file.length() / 1024);
+            String state = file.getName().endsWith(".disabled") ? " [DISABLED]" : "";
+            return file.getName() + " (" + kb + " KB)" + state;
+        }
+    }
+}

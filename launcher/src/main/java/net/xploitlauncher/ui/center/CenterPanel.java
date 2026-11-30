@@ -96,47 +96,30 @@ public class CenterPanel extends VPanel implements Blockable {
 
             int w = getWidth();
             int h = getHeight();
-            int arc = Math.max(theme.getArc(), SwingUtil.magnify(24));
+            int arc = SwingUtil.magnify(Math.max(theme.getArc(), 12));
 
-            // 1. Apple Glass Translucent Gradient Body
-            LinearGradientPaint glassPaint = new LinearGradientPaint(
-                0, 0, 0, h,
-                new float[]{0.0f, 0.45f, 1.0f},
-                new Color[]{
-                    new Color(255, 255, 255, 175),
-                    new Color(248, 250, 255, 135),
-                    new Color(238, 242, 250, 110)
-                }
-            );
-            g.setPaint(glassPaint);
+            // Keep surface opacity high enough to preserve text contrast over bright video backgrounds.
+            boolean isDark = UIManager.getBoolean("laf.dark");
+            Color surfaceColor = isDark
+                    ? theme.getPanelBackground()
+                    : new Color(246, 247, 249, 236);
+            Color borderColor = isDark
+                    ? theme.getBorder()
+                    : new Color(0, 0, 0, 32);
+
+            g.setColor(surfaceColor);
             if (arc > 0) {
                 g.fillRoundRect(0, 0, w, h, arc, arc);
             } else {
                 g.fillRect(0, 0, w, h);
             }
 
-            // 2. Apple Specular Edge / Rim Highlight (Frost Light Refraction)
-            LinearGradientPaint borderPaint = new LinearGradientPaint(
-                0, 0, 0, h,
-                new float[]{0.0f, 0.5f, 1.0f},
-                new Color[]{
-                    new Color(255, 255, 255, 230),
-                    new Color(255, 255, 255, 120),
-                    new Color(255, 255, 255, 60)
-                }
-            );
-            g.setPaint(borderPaint);
-            g.setStroke(new BasicStroke(1.2f));
+            g.setColor(borderColor);
+            g.setStroke(new BasicStroke(1.0f));
             if (arc > 0) {
                 g.drawRoundRect(0, 0, w - 1, h - 1, arc, arc);
             } else {
                 g.drawRect(0, 0, w - 1, h - 1);
-            }
-
-            // 3. Subtle inner specular gloss at top edge
-            if (arc > 0) {
-                g.setColor(new Color(255, 255, 255, 90));
-                g.drawLine(arc / 2, 2, w - (arc / 2), 2);
             }
         } finally {
             g.dispose();

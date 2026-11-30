@@ -59,7 +59,10 @@ public class ExtendedLabel extends JLabel {
 
     @Override
     public void updateUI() {
-        Theme.setup(this);
+        // Only force white foreground when dark L&F is active; light mode uses FlatLaf defaults.
+        if (UIManager.getBoolean("laf.dark")) {
+            Theme.setup(this);
+        }
         super.updateUI();
     }
 }

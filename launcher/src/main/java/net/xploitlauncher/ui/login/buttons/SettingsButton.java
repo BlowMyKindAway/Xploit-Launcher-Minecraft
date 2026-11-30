@@ -31,6 +31,9 @@ public class SettingsButton extends LocalizableButton implements Blockable, Noti
         LocalizableMenuItem settings = new LocalizableMenuItem("loginform.button.settings.launcher");
         settings.addActionListener(e -> lf.scene.setSidePanel(DefaultScene.SidePanel.SETTINGS));
         popup.add(settings);
+        JMenuItem modsMenu = new JMenuItem("Mods & Modpacks (Modrinth)");
+        modsMenu.addActionListener(e -> lf.scene.setSidePanel(DefaultScene.SidePanel.MODS));
+        popup.add(modsMenu);
         versionManager = new LocalizableMenuItem("loginform.button.settings.version");
         versionManager.addActionListener(e -> lf.pane.openVersionManager());
         popup.add(versionManager);

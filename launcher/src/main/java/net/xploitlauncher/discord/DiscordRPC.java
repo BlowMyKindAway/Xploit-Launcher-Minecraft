@@ -5,8 +5,9 @@ import net.xploitlauncher.util.OS;
 
 import java.io.File;
 import java.io.RandomAccessFile;
+import java.net.ProtocolFamily;
+import java.net.SocketAddress;
 import java.net.StandardProtocolFamily;
-import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.ByteChannel;
@@ -42,8 +43,17 @@ public class DiscordRPC {
     }
 
     public static void setPlaying(String version) {
-        String details = (version != null && !version.isEmpty()) ? "Playing " + version : "Playing Minecraft";
-        updatePresence(details, "XploitLauncher");
+        setPlaying(version, null);
+    }
+
+    public static void setPlaying(String version, String server) {
+        String details = (version != null && !version.isEmpty())
+                ? "Playing " + version + " via XploitLauncher"
+                : "Playing Minecraft via XploitLauncher";
+        String state = (server != null && !server.isEmpty())
+                ? "Server: " + server
+                : "XploitLauncher";
+        updatePresence(details, state);
     }
 
     public static void setInLauncher() {
@@ -117,8 +127,12 @@ public class DiscordRPC {
             for (String p : possiblePaths) {
                 if (p != null && new File(p).exists()) {
                     try {
-                        SocketChannel sc = SocketChannel.open(StandardProtocolFamily.UNIX);
-                        sc.connect(UnixDomainSocketAddress.of(p));
+                        ProtocolFamily unixFamily = StandardProtocolFamily.valueOf("UNIX");
+                        Class<?> unixAddrClass = Class.forName("java.net.UnixDomainSocketAddress");
+                        SocketAddress addr = (SocketAddress) unixAddrClass.getMethod("of", String.class).invoke(null, p);
+                        SocketChannel sc = (SocketChannel) SocketChannel.class.getMethod("open", ProtocolFamily.class)
+                                .invoke(null, unixFamily);
+                        sc.connect(addr);
                         return sc;
                     } catch (Exception ignored) {
                     }
@@ -138,11 +152,23 @@ public class DiscordRPC {
         }
     }
 
+    private static long getCurrentPid() {
+        try {
+            String name = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
+            int at = name.indexOf('@');
+            if (at > 0) {
+                return Long.parseLong(name.substring(0, at));
+            }
+        } catch (Exception ignored) {
+        }
+        return 0L;
+    }
+
     private static void sendActivity(ByteChannel channel) throws Exception {
         String json = "{"
                 + "\"cmd\":\"SET_ACTIVITY\","
                 + "\"args\":{"
-                + "\"pid\":" + ProcessHandle.current().pid() + ","
+                + "\"pid\":" + getCurrentPid() + ","
                 + "\"activity\":{"
                 + "\"state\":\"" + escapeJson(currentState) + "\","
                 + "\"details\":\"" + escapeJson(currentDetails) + "\","

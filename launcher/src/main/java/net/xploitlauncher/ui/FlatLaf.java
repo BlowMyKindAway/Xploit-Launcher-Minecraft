@@ -6,7 +6,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
 import net.xploitlauncher.XploitLauncher;
-import net.xploitlauncher.portals.Portals;
 import net.xploitlauncher.util.Lazy;
 import net.xploitlauncher.util.shared.FlatLafConfiguration;
 
@@ -127,18 +126,8 @@ public class FlatLaf {
     }
 
     private static FlatLafConfiguration.Theme detectTheme() {
-        try {
-            switch (Portals.getPortal().getColorScheme()) {
-                case PREFER_LIGHT:
-                case NO_PREFERENCE:
-                default:
-                    return FlatLafConfiguration.Theme.LIGHT;
-                case PREFER_DARK:
-                    return FlatLafConfiguration.Theme.DARK;
-            }
-        } catch (Exception e) {
-            return FlatLafConfiguration.Theme.LIGHT;
-        }
+        // XploitLauncher ships dark-only; always default to dark regardless of OS setting.
+        return FlatLafConfiguration.Theme.DARK;
     }
 
     private static void setLaf(FlatLafConfiguration.Theme theme, String themeFile) {

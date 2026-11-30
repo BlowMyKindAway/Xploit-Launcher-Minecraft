@@ -53,7 +53,9 @@ public class MinecraftUIListener implements MinecraftListener, CrashManagerListe
         if (!t.getSettings().getActionOnLaunch().equals(Configuration.ActionOnLaunch.NOTHING)) {
             SwingUtil.later(() -> t.getFrame().setVisible(false));
         }
-        net.xploitlauncher.discord.DiscordRPC.setPlaying("Minecraft");
+        String version = t.getMinecraftLauncher().getVersion();
+        net.xploitlauncher.minecraft.Server server = t.getMinecraftLauncher().getServer();
+        net.xploitlauncher.discord.DiscordRPC.setPlaying(version, server != null ? server.getFullAddress() : null);
     }
 
     public void onMinecraftClose() {

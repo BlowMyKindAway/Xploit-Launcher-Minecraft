@@ -2,6 +2,7 @@ package net.xploitlauncher.ui.settings;
 
 import lombok.extern.slf4j.Slf4j;
 import net.xploitlauncher.XploitLauncher;
+import net.xploitlauncher.managers.JavaManagerConfig;
 import net.xploitlauncher.managers.MemoryAllocationService;
 import net.xploitlauncher.ui.block.Blocker;
 import net.xploitlauncher.ui.editor.EditorField;
@@ -188,7 +189,38 @@ public class MemorySlider extends ExtendedPanel implements EditorField, Localiza
 
         add(statusLabel, new GridBagConstraints(0, 1, 0, 1, 0.0, 0.0,
                 GridBagConstraints.CENTER, GridBagConstraints.BOTH,
-                new Insets(0, 8, 0, 0), 0, 0));
+                new Insets(0, 8, 6, 0), 0, 0));
+
+        ExtendedPanel presetsPanel = new ExtendedPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        presetsPanel.setOpaque(false);
+        presetsPanel.add(createPresetButton("Auto", -1, JavaManagerConfig.OptimizedArgsType.DEFAULT));
+        presetsPanel.add(createPresetButton("Low-End 4GB (G1GC)", 4096, JavaManagerConfig.OptimizedArgsType.G1GC));
+        presetsPanel.add(createPresetButton("Modded 8GB (ZGC)", 8192, JavaManagerConfig.OptimizedArgsType.ZGC));
+        presetsPanel.add(createPresetButton("Heavy 12GB (ZGC)", 12288, JavaManagerConfig.OptimizedArgsType.ZGC));
+        add(presetsPanel, new GridBagConstraints(0, 2, 2, 1, 1.0, 0.0,
+                GridBagConstraints.WEST, GridBagConstraints.HORIZONTAL,
+                new Insets(0, 4, 0, 0), 0, 0));
+    }
+
+    private JButton createPresetButton(String label, int mb, JavaManagerConfig.OptimizedArgsType gcType) {
+        JButton btn = new JButton(label);
+        btn.setFocusable(false);
+        btn.setMargin(new Insets(3, 8, 3, 8));
+        btn.addActionListener(e -> applyPreset(label, mb, gcType));
+        return btn;
+    }
+
+    private void applyPreset(String label, int mb, JavaManagerConfig.OptimizedArgsType gcType) {
+        if (mb < 0) {
+            setAuto();
+        } else {
+            int clamped = Math.max(service.getRange().getMin(), Math.min(mb, service.getRange().getMax()));
+            setManual(clamped);
+        }
+        XploitLauncher app = XploitLauncher.getInstance();
+        app.getSettings().set(JavaManagerConfig.PATH_USE_OPTIMIZED_ARGS, gcType.name(), false);
+        statusLabel.setIcon(infoIcon.get());
+        statusLabel.setText("<html>Preset applied: <b>" + label + "</b></html>");
     }
 
     @Override

@@ -3,7 +3,6 @@ package net.xploitlauncher.bootstrap.ui.flatlaf;
 import com.formdev.flatlaf.*;
 import lombok.extern.slf4j.Slf4j;
 import net.xploitlauncher.bootstrap.ui.UserInterface;
-import net.xploitlauncher.bootstrap.ui.flatlaf.themedetector.ThemeDetector;
 import net.xploitlauncher.util.shared.FlatLafConfiguration;
 
 import javax.swing.*;
@@ -23,8 +22,8 @@ public class FlatLaf {
     }
 
     private static FlatLafConfiguration.Theme detectTheme() {
-        log.info("Detecting system theme");
-        return ThemeDetector.detectTheme();
+        // Default to dark theme to match XploitLauncher's dark UI palette.
+        return FlatLafConfiguration.Theme.DARK;
     }
 
     private static void setLaf(FlatLafConfiguration.Theme theme, String themeFile) {

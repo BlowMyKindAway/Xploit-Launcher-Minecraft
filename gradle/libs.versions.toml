@@ -33,6 +33,7 @@ spring-boot = "2.7.18" # Spring Boot 3 requires java 17+, so we stuck here with 
 system-theme-detector = "06bbc431eb" # or use anything newer than df12cda
 text-tree = "2.1.2"
 toml4j = "0.7.3"
+twelvemonkeys = "3.12.0"
 xz = "1.9"
 
 [libraries]
@@ -77,6 +78,7 @@ spring-boot-loader = { module = "org.springframework.boot:spring-boot-loader", v
 system-theme-detector = { module = "com.github.Dansoftowner:jSystemThemeDetector", version.ref = "system-theme-detector" }
 texttree = { module = "org.barfuin.texttree:text-tree", version.ref = "text-tree" }
 toml4j = { module = "io.hotmoka:toml4j", version.ref = "toml4j" }
+twelvemonkeys-imageio-webp = { module = "com.twelvemonkeys.imageio:imageio-webp", version.ref = "twelvemonkeys" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 
 [bundles]

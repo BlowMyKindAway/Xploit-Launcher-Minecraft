@@ -352,6 +352,12 @@ public class MinecraftLauncher implements JavaProcessListener {
             throw new RuntimeException("Invalid version", rE);
         }
 
+        try {
+            net.xploitlauncher.mods.FpsBoosterService.ensureFpsModsIfEnabled(versionSync, log::info);
+        } catch (Exception ex) {
+            log.warn("FPS booster auto-check skipped: {}", ex.getMessage());
+        }
+
         if (deJureVersion.getReleaseType() == ReleaseType.LAUNCHER) {
             isLauncher = true;
         }

@@ -86,6 +86,7 @@ dependencies {
     implementation(libs.oshi)
     implementation(libs.texttree)
     implementation(libs.toml4j)
+    implementation(libs.twelvemonkeys.imageio.webp)
     implementation(libs.xz)
 
     "java11CompileOnly"(projects.common) {

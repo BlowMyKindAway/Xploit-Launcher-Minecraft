@@ -87,34 +87,6 @@ public final class BackgroundManager extends ExtendedLayeredPane {
 
     public void loadBackground() {
         String path = XploitLauncher.getInstance().getSettings().get("gui.background");
-        if (path == null) {
-            java.io.File localSunset = new java.io.File("minecraft-sunset.mp4");
-            if (!localSunset.isFile()) {
-                java.io.File tlauncherDir = new java.io.File(net.xploitlauncher.util.MinecraftUtil.getSystemRelatedDirectory(".tlauncher"), "backgrounds");
-                java.io.File extracted = new java.io.File(tlauncherDir, "minecraft-sunset.mp4");
-                if (extracted.isFile()) {
-                    localSunset = extracted;
-                } else {
-                    try (java.io.InputStream in = getClass().getResourceAsStream("/net/xploitlauncher/ui/background/minecraft-sunset.mp4")) {
-                        if (in != null) {
-                            tlauncherDir.mkdirs();
-                            java.nio.file.Files.copy(in, extracted.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                            localSunset = extracted;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-            if (!localSunset.isFile()) {
-                java.io.File downloadedSunset = new java.io.File(System.getProperty("user.home"), "Downloads/minecraft-sunset.3840x2160.mp4");
-                if (downloadedSunset.isFile()) {
-                    localSunset = downloadedSunset;
-                }
-            }
-            if (localSunset.isFile()) {
-                path = localSunset.getAbsolutePath();
-            }
-        }
         if (path != null && mediaFxBackground != null && (path.endsWith(".mp4") || path.endsWith(".flv"))) {
             worker.setBackground(mediaFxBackground, path);
         } else {

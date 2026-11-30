@@ -91,6 +91,8 @@ public class VersionComboBox extends ExtendedComboBox<VersionSyncInfo> implement
         });
         selectedVersion = lf.global.get("login.version");
         initComboBoxFilter();
+        // Prevent long version names from widening the login form when the version list refreshes.
+        setPrototypeDisplayValue(LOADING);
         addItem(LOADING);
         ready = true;
     }

@@ -82,7 +82,7 @@ new FormModel {
 						} )
 						add( new FormComponent( "javax.swing.JLabel" ) {
 							name: "versionLabel"
-							"text": "Legacy Launcher"
+							"text": "XploitLauncher"
 							"foreground": sfield java.awt.SystemColor inactiveCaption
 						}, new FormLayoutConstraints( class java.lang.String ) {
 							"value": "label"

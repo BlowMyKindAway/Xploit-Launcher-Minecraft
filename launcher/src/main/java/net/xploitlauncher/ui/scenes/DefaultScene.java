@@ -4,6 +4,8 @@ import net.xploitlauncher.configuration.Configuration;
 import net.xploitlauncher.minecraft.auth.Account;
 import net.xploitlauncher.ui.MainPane;
 import net.xploitlauncher.ui.login.LoginForm;
+import net.xploitlauncher.ui.login.QuickJoinCard;
+import net.xploitlauncher.ui.mods.ModManagerPanel;
 import net.xploitlauncher.ui.notice.MainNoticePanel;
 import net.xploitlauncher.ui.notice.Notice;
 import net.xploitlauncher.ui.notice.NoticeSidePanel;
@@ -19,10 +21,13 @@ import java.awt.*;
 
 public class DefaultScene extends PseudoScene {
     public static final Dimension LOGIN_SIZE = new Dimension(285, 240);
+    public static final Dimension QUICK_JOIN_SIZE = new Dimension(285, 96);
     public static final Dimension SETTINGS_SIZE = new Dimension(600, 550);
 
     public final LoginForm loginForm;
+    public final QuickJoinCard quickJoinCard;
     public final DelayedComponent<SettingsPanel> settingsForm;
+    public final DelayedComponent<ModManagerPanel> modsForm;
     public final DelayedComponent<NoticeSidePanel> noticeSidePanel;
     private DefaultScene.SidePanel sidePanel;
     private ExtendedPanel sidePanelComp;
@@ -46,11 +51,27 @@ public class DefaultScene extends PseudoScene {
                 loaded.ready = true;
             }
         });
+        modsForm = new DelayedComponent<>(new DelayedComponentLoader<ModManagerPanel>() {
+            @Override
+            public ModManagerPanel loadComponent() {
+                return new ModManagerPanel(DefaultScene.this);
+            }
+
+            @Override
+            public void onComponentLoaded(ModManagerPanel loaded) {
+                loaded.setVisible(false);
+                DefaultScene.this.add(loaded);
+                loaded.setSize(SwingUtil.magnify(SETTINGS_SIZE));
+            }
+        });
         //settingsForm.setVisible(false);
         //add(settingsForm);
         loginForm = new LoginForm(this);
         loginForm.setSize(SwingUtil.magnify(LOGIN_SIZE));
         add(loginForm);
+        quickJoinCard = new QuickJoinCard(this);
+        quickJoinCard.setSize(SwingUtil.magnify(QUICK_JOIN_SIZE));
+        add(quickJoinCard);
         noticePanel = new DelayedComponent<>(new DelayedComponentLoader<MainNoticePanel>() {
             @Override
             public MainNoticePanel loadComponent() {
@@ -230,6 +251,12 @@ public class DefaultScene extends PseudoScene {
             sidePanelComp.setLocation(sp_x, sp_y);
         }
         loginForm.setLocation(lf_x, lf_y);
+        int qjGap = SwingUtil.magnify(10);
+        int qjY = lf_y + lf_h + qjGap;
+        if (qjY + quickJoinCard.getHeight() > h - margin) {
+            qjY = Math.max(margin, lf_y - quickJoinCard.getHeight() - qjGap);
+        }
+        quickJoinCard.setLocation(lf_x, qjY);
         if (noticePanel.isLoaded()) {
             noticePanel.get().onResize();
         }
@@ -311,6 +338,8 @@ public class DefaultScene extends PseudoScene {
             switch (side) {
                 case SETTINGS:
                     return settingsForm.get();
+                case MODS:
+                    return modsForm.get();
                 case NOTICES:
                     return noticeSidePanel.get();
                 default:
@@ -339,7 +368,7 @@ public class DefaultScene extends PseudoScene {
     }
 
     public enum SidePanel {
-        SETTINGS, NOTICES;
+        SETTINGS, MODS, NOTICES;
 
         public final boolean requiresShow;
 
