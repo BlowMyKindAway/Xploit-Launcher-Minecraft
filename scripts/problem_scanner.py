@@ -5,6 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from version_utils import read_module_version
+
 # Force UTF-8 on Windows terminal
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -150,32 +152,34 @@ def run_problem_scanner():
 
     # 5. Check Jar & Packaging Build Output
     print("[5/5] Checking Built Artifacts...")
-    launcher_jar = root_dir / "launcher" / "build" / "libs" / "launcher-1.169.4.jar"
-    bootstrap_jar = root_dir / "bootstrap" / "build" / "libs" / "bootstrap-1.40.3-dev.jar"
+    launcher_version = read_module_version(root_dir / "launcher") or "unknown"
+    launcher_jar = root_dir / "launcher" / "build" / "libs" / f"launcher-{launcher_version}.jar"
+    bootstrap_version = read_module_version(root_dir / "bootstrap") or "unknown"
+    bootstrap_jar = root_dir / "bootstrap" / "build" / "libs" / f"bootstrap-{bootstrap_version}-dev.jar"
     
     if not launcher_jar.exists():
         problems.append({
             "category": "Build",
-            "file": "launcher/build/libs/launcher-1.169.4.jar",
+            "file": f"launcher/build/libs/{launcher_jar.name}",
             "line": 0,
             "severity": "error",
             "code": "JAR_NOT_BUILT",
             "message": "Launcher jar is missing. Must be packaged with resources."
         })
     else:
-        print(f"  [OK] launcher-1.169.4.jar present ({launcher_jar.stat().st_size} bytes)")
+        print(f"  [OK] {launcher_jar.name} present ({launcher_jar.stat().st_size} bytes)")
 
     if not bootstrap_jar.exists():
         problems.append({
             "category": "Build",
-            "file": "bootstrap/build/libs/bootstrap-1.40.3-dev.jar",
+            "file": f"bootstrap/build/libs/{bootstrap_jar.name}",
             "line": 0,
             "severity": "error",
             "code": "BOOTSTRAP_JAR_NOT_BUILT",
             "message": "Bootstrap dev jar is missing."
         })
     else:
-        print(f"  [OK] bootstrap-1.40.3-dev.jar present ({bootstrap_jar.stat().st_size} bytes)")
+        print(f"  [OK] {bootstrap_jar.name} present ({bootstrap_jar.stat().st_size} bytes)")
 
     # Results Output
     print(f"\n[+] Total Problems Found: {len(problems)}")

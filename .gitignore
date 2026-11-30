@@ -43,3 +43,7 @@ run_classpath.txt
 
 # Problems report
 problems_report.json
+
+# Python caches (scripts/)
+__pycache__/
+*.pyc

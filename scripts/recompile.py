@@ -3,6 +3,14 @@ import os
 import glob
 import sys
 
+from version_utils import PROJECT_ROOT, read_module_version
+
+# Fail fast if the version is missing: the jar path would otherwise silently
+# become "launcher-None.jar".
+launcher_version = read_module_version(PROJECT_ROOT / "launcher")
+if not launcher_version:
+    sys.exit(f"[!] No version=... found in {PROJECT_ROOT / 'launcher' / 'gradle.properties'}")
+
 JAVA_HOME = r"C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"
 JAVAC = os.path.join(JAVA_HOME, "bin", "javac.exe")
 JAR_EXE = os.path.join(JAVA_HOME, "bin", "jar.exe")
@@ -46,8 +54,8 @@ if res.returncode != 0:
     sys.exit(res.returncode)
 print("[OK] Compilation succeeded!")
 
-# Update launcher-1.169.4.jar
-jar_path = r"launcher\build\libs\launcher-1.169.4.jar"
+# Update the launcher jar (version resolved above from launcher/gradle.properties)
+jar_path = str(PROJECT_ROOT / "launcher" / "build" / "libs" / f"launcher-{launcher_version}.jar")
 print(f"[*] Updating {jar_path} with new classes and resources...")
 
 # Update classes

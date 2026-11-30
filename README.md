@@ -1,201 +1,121 @@
 # ⚡ XploitLauncher — Minecraft Launcher
 
-A fast, modern Minecraft launcher built on Java 21 with JavaFX UI.  
-Supports custom accounts, version management, mods, and more.
+A fast, modern Minecraft launcher with a JavaFX UI. Custom accounts, version
+management, mods and modpacks — packaged as a single Windows installer.
 
 ---
 
-## 📋 Requirements
+## ⬇️ Download & Install (Windows)
 
-| Requirement | Version |
-|-------------|---------|
-| Java JDK | **21+** (Eclipse Adoptium / OpenJDK recommended) |
-| Gradle | **8+** (wrapper included — no install needed) |
-| OS | Windows / Linux / macOS |
-| RAM | 2 GB minimum (4 GB recommended) |
+**You do not need to install Java.** The launcher ships with its own runtime.
 
-> **Download Eclipse Adoptium JDK 21:** https://adoptium.net/
+1. Open the **[latest release](https://github.com/BlowMyKindAway/Xploit-Launcher-Minecraft/releases/latest)**
+2. Download **`XploitLauncher-setup.exe`**
+3. Run it → **Next → Install**
+4. Start **XploitLauncher** from the Start Menu or the desktop shortcut
 
----
+> Windows SmartScreen / antivirus may warn because the installer is not code-signed.
+> Choose **More info → Run anyway**.
 
-## 🚀 Quick Start
+Prefer no installer? The same release also has **`XploitLauncher-win64.zip`** —
+extract it anywhere and run `XploitLauncher.exe`.
 
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/asrarkhann116-ops/Xploit-Launcher-Minecraft.git
-cd Xploit-Launcher-Minecraft
-```
-
-### 2. Build the project
-
-```bash
-# Windows
-gradlew.bat build
-
-# Linux / macOS
-./gradlew build
-```
-
-### 3. Run the launcher
-
-**Windows (double-click or CMD):**
-
-```bat
-run.bat
-```
-
-**Manual run (after build):**
-
-```bash
-# Windows
-java -Dfile.encoding=UTF-8 -cp "@run_classpath.txt" net.xploitlauncher.bootstrap.BootstrapDebug --debug
-
-# Linux / macOS
-java -Dfile.encoding=UTF-8 -cp "@run_classpath.txt" net.xploitlauncher.bootstrap.BootstrapDebug --debug
-```
+| Requirement | Notes |
+|---|---|
+| OS | Windows 10 / 11 (64-bit) |
+| Java | Not required — bundled with the launcher |
+| Internet | Needed the first time you play a version (game files download on demand) |
 
 ---
 
-## 🛠️ Build System
+## 🎮 Using the launcher
 
-The project uses **Gradle** with Kotlin DSL (`build.gradle.kts`).  
-All modules are included automatically via `settings.gradle.kts`.
+1. **Login** — Premium account or offline mode.
+2. **Select version** — Vanilla, Forge, Fabric or Quilt.
+3. **Configure RAM** — Settings → Java.
+4. **Play** — the launcher downloads the required assets and starts the game.
 
-### Project Modules
-
-| Module | Description |
-|--------|-------------|
-| `launcher` | Main launcher UI (JavaFX 21) |
-| `bootstrap` | Startup/bootstrap logic |
-| `bridge` | Bridge between launcher and game |
-| `common` | Shared utilities and models |
-| `utils` | Helper utilities |
-| `dbus-java-transport-junixsocket` | Linux DBus transport |
-| `packages/dmg` | macOS DMG packaging |
-| `packages/installer` | Windows installer packaging |
-| `packages/portable` | Portable build packaging |
-
-### Useful Gradle tasks
-
-```bash
-# Build all modules
-./gradlew build
-
-# Build only the launcher jar
-./gradlew :launcher:build
-
-# Clean all build artifacts
-./gradlew clean
-
-# Run with debug bootstrap
-./gradlew :bootstrap:run
-```
-
----
-
-## 🎮 Using the Launcher
-
-1. **Launch** — Run `run.bat` (Windows) or the equivalent command on Linux/macOS.
-2. **Login** — Enter your Minecraft account credentials (Premium or offline mode).
-3. **Select Version** — Choose your Minecraft version from the dropdown.
-4. **Configure RAM** — Adjust memory allocation in Settings → Java.
-5. **Play** — Hit the Play button. The launcher will download required assets automatically.
-
----
-
-## ⚙️ Configuration
-
-The launcher stores its config in your user home directory:
+Your settings, accounts and game files live in:
 
 ```
-Windows:  %APPDATA%\XploitLauncher\
-Linux:    ~/.config/XploitLauncher/
-macOS:    ~/Library/Application Support/XploitLauncher/
+%APPDATA%\.tlauncher\        launcher settings & logs
+%APPDATA%\.minecraft\        game directory (versions, mods, saves)
 ```
 
-You can customize:
-- **Java path** — Point to any JDK installation.
-- **Game directory** — Change where `.minecraft` is stored.
-- **JVM arguments** — Add custom flags (e.g., `-XX:+UseG1GC`).
-- **Window resolution** — Set custom game window size.
+### Mods
 
----
-
-## 🧩 Mods & Modpacks
-
-XploitLauncher supports:
-- **Vanilla** Minecraft
-- **Forge** modloader
-- **Fabric** modloader
-- **Quilt** modloader
-
-Place mod `.jar` files in:
-```
-%APPDATA%\XploitLauncher\instances\<your-instance>\mods\
-```
+Put mod `.jar` files into `%APPDATA%\.minecraft\mods\` (Forge / Fabric / Quilt
+depending on the selected version).
 
 ---
 
 ## 🐛 Troubleshooting
 
-**Launcher won't start:**
-- Confirm Java 21 is installed and `JAVA_HOME` is set correctly.
-- Run `java -version` in a terminal — must show `21.x.x`.
+**The installer/exe does not start**
+- Right-click → **Properties** → **Unblock** (if Windows marked it as downloaded from the internet).
+- Allow it in Windows Defender / antivirus, then run again.
 
-**Build fails:**
-- Run `./gradlew clean build --refresh-dependencies`.
-- Ensure you have internet access (Gradle downloads dependencies on first build).
+**The launcher opens but a version will not start**
+- Make sure the selected version has finished downloading.
+- Check logs in `%APPDATA%\.tlauncher\logs\`.
+- Lower the allocated RAM in Settings → Java.
 
-**Game crashes on launch:**
-- Check logs at `%APPDATA%\XploitLauncher\logs\`.
-- Try reducing allocated RAM in Settings.
-- Verify your Minecraft version is fully downloaded.
-
-**`run.bat` path error:**
-- Edit `run.bat` and update `JAVA_HOME` to your actual JDK 21 install path.
+**Game crashes on launch**
+- Update your graphics drivers.
+- Try the "recommended" Java runtime in Settings → Java.
 
 ---
 
-## 📂 Project Structure
+## 🛠️ Building from source (developers)
 
+Requirements: **JDK 21** (tested with Eclipse Adoptium) and Windows for packaging.
+
+```bat
+:: portable build + single-file installer -> dist\
+build_setup.ps1
+
+:: debug run from the sources
+gradlew :bootstrap:exportRunClasspath
+run.bat
 ```
-XploitLauncher/
-├── launcher/           # Main JavaFX launcher application
-├── bootstrap/          # Bootstrap & debug entry point
-├── bridge/             # Game bridge layer
-├── common/             # Shared models and utilities
-├── utils/              # Helper utilities
-├── buildSrc/           # Gradle build plugins (Kotlin)
-├── gradle/             # Gradle wrapper files
-├── packages/           # Platform-specific packaging
-│   ├── dmg/            # macOS .dmg
-│   ├── installer/      # Windows installer
-│   └── portable/       # Portable ZIP
-├── scripts/            # Build & deploy scripts
-├── build.gradle.kts    # Root Gradle build file
-├── settings.gradle.kts # Module definitions
-├── gradle.properties   # Build configuration
-├── run.bat             # Windows run script
-└── README.md           # This file
+
+`build_setup.ps1` creates:
+
+| Output | What it is |
+|---|---|
+| `dist\XploitLauncher\` | Portable app folder (exe + jars + bundled JRE) |
+| `dist\XploitLauncher-win64.zip` | Portable zip |
+| `dist\XploitLauncher-setup.exe` | **Single-file installer** (what users download) |
+
+Publishing a release (uploads both assets, version is read from
+`launcher/gradle.properties`):
+
+```bat
+update_release.ps1 -Build
 ```
+
+Packaging needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(`winget install --id JRSoftware.InnoSetup -e`).
+
+### Project layout
+
+| Path | Description |
+|---|---|
+| `launcher` | Main launcher UI (JavaFX 21) |
+| `bootstrap` | Startup/bootstrap logic |
+| `bridge` | Bridge between launcher and game |
+| `common`, `utils` | Shared models and helpers |
+| `dbus-java-transport-junixsocket` | Linux DBus transport |
+| `packages/installer` | Inno Setup installer (used by `build_setup.ps1`) |
+| `packages/portable` | Portable build packaging |
+| `packages/dmg` | macOS DMG packaging (not used for Windows releases) |
+| `scripts` | Dev helper scripts |
+
+Useful Gradle tasks: `gradlew build`, `gradlew :launcher:build`,
+`gradlew :bootstrap:exportRunClasspath`, `gradlew clean`.
 
 ---
 
 ## 📜 License
 
-See [LICENSE.txt](LICENSE.txt) for details.
-
----
-
-## 🤝 Contributing
-
-Pull requests are welcome. For major changes, open an issue first.
-
-```bash
-# Fork → Clone → Branch → Commit → Push → PR
-git checkout -b feature/your-feature
-git commit -m "Add your feature"
-git push origin feature/your-feature
-```
-
+See [LICENSE.txt](LICENSE.txt).

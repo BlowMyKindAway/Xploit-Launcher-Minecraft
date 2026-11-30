@@ -388,10 +388,22 @@ artifacts {
     add(bootstrapJar.name, bootJar)
 }
 
+fun moduleKey(file: java.io.File): String = file.name.substringBeforeLast('-')
+
 tasks.register("exportRunClasspath") {
     dependsOn(collectLauncherLibsRepo, launcherJar, devJar)
     doLast {
-        val cp = files(java11.runtimeClasspath, dev.runtimeClasspath).asPath
+        // Keep one artifact version per module: the two runtime classpaths can
+        // contribute two slf4j-api copies, and SLF4J then reports its providers
+        // as "not a subtype". slf4j-simple stays because
+        // BootstrapLoggingServiceProvider delegates to SimpleServiceProvider.
+        // Only jars are deduplicated: class/resource directories (classes/java/main,
+        // resources/main, ...) must all stay on the classpath.
+        val seenModules = mutableSetOf<String>()
+        val cp = files(java11.runtimeClasspath, dev.runtimeClasspath).files
+            .sortedByDescending { it.name }
+            .filter { !it.isFile || seenModules.add(moduleKey(it)) }
+            .joinToString(System.getProperty("path.separator"))
         rootProject.file("run_classpath.txt").writeText(cp)
         println("SUCCESS_EXPORT_CLASSPATH")
     }

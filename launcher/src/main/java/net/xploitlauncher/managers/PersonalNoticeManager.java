@@ -2,6 +2,7 @@ package net.xploitlauncher.managers;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 import net.xploitlauncher.ui.notice.Notice;
 import net.xploitlauncher.ui.notice.NoticeDeserializer;
 import net.xploitlauncher.util.EHttpClient;
@@ -13,6 +14,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -32,6 +34,10 @@ public class PersonalNoticeManager {
         }
     }
 
+    private static Payload emptyPayload() {
+        return new Payload(Collections.emptyList());
+    }
+
     public void queueRequest(UUID client, String version, String bootstrapName, String bootstrapVersion, Locale locale) {
         if (payload != null) {
             throw new IllegalStateException();
@@ -45,16 +51,27 @@ public class PersonalNoticeManager {
                     "&bootstrap_name=" + e(bootstrapName) +
                     "&bootstrap_version=" + e(bootstrapVersion) +
                     "&locale=" + e(locale);
-            return gson.fromJson(
-                    EHttpClient.toString(Request.get(url)
-                            .addHeader(HttpHeaders.ACCEPT, "application/json")),
-                    Payload.class
-            );
+            String body = EHttpClient.toString(Request.get(url)
+                    .addHeader(HttpHeaders.ACCEPT, "application/json"));
+            // The endpoint may answer with something that is not JSON (HTML error
+            // page, plain text). Notices are optional, so treat that as "no notices"
+            // instead of failing the request.
+            if (body == null || !body.trim().startsWith("{")) {
+                LOGGER.debug("Personal notices are not available: response is not JSON");
+                return emptyPayload();
+            }
+            try {
+                Payload parsed = gson.fromJson(body, Payload.class);
+                return parsed == null || parsed.getNotices() == null ? emptyPayload() : parsed;
+            } catch (JsonParseException | IllegalStateException ex) {
+                LOGGER.debug("Personal notices are not available: {}", ex.toString());
+                return emptyPayload();
+            }
         }).whenComplete((r, t) -> {
             if (t != null) {
-                LOGGER.info("Personal notices are not available: {}", t.toString());
+                LOGGER.debug("Personal notices are not available: {}", t.toString());
             } else {
-                LOGGER.info("Personal notices: {}", r);
+                LOGGER.debug("Personal notices: {}", r);
             }
         });
     }

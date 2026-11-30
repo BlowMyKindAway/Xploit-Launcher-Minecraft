@@ -21,8 +21,10 @@ Remove-Item "$distDir\LL.pdb" -ErrorAction SilentlyContinue
 # Remove source
 Remove-Item "$distDir\src" -Recurse -ErrorAction SilentlyContinue
 
-# Update stubLauncher.args to reference XploitLauncher.exe + bundled launcher & no-overwrite flags
-@"
+# Update stubLauncher.args to reference XploitLauncher.exe + bundled launcher & no-overwrite flags.
+# NOTE: must be written WITHOUT a BOM. The native stub prepends the BOM to the first
+# argument, which makes the JVM fail with "Could not find or load main class".
+$stubArgs = @"
 -Dtlauncher.bootstrap.restartExec=XploitLauncher.exe
 -Dtlauncher.bootstrap.ignoreUpdate=true
 -Dtlauncher.bootstrap.ignoreSelfUpdate=true
@@ -31,7 +33,8 @@ Remove-Item "$distDir\src" -Recurse -ErrorAction SilentlyContinue
 -Xmx64M
 -jar
 launcher/bootstrap.jar
-"@ | Set-Content "$distDir\stubLauncher.args" -Encoding UTF8
+"@
+[System.IO.File]::WriteAllText((Join-Path $distDir "stubLauncher.args"), $stubArgs, (New-Object System.Text.UTF8Encoding($false)))
 
 # Copy JRE into jre/x64/ (LL.exe looks for jre/<arch>/bin/java.exe)
 Write-Host "Copying JRE..."
@@ -40,6 +43,7 @@ Copy-Item -Path "$jreDir\*" -Destination "$distDir\jre\x64" -Recurse -Force
 
 # Create zip
 Write-Host "Creating zip..."
+if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
 Compress-Archive -Path $distDir -DestinationPath $zipOut -CompressionLevel Optimal
 
 # Report sizes

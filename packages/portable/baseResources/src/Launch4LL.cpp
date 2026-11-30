@@ -167,7 +167,14 @@ static void load_argfile(const std::filesystem::path& file,
     fin.imbue(std::locale(fin.getloc(),
         new std::codecvt_utf8_utf16<wchar_t>));
     std::wstring line;
+    bool first = true;
     while (std::getline(fin, line)) {
+        if (first) {
+            first = false;
+            // Strip a UTF-8 BOM, otherwise it becomes part of the first argument
+            // and the JVM rejects it as an unknown option / class name.
+            if (!line.empty() && line.front() == L'\uFEFF') line.erase(0, 1);
+        }
         if (!line.empty() && line.back() == L'\\r') line.pop_back();
         if (line.empty()) continue;
         out.push_back(unescape(line));
