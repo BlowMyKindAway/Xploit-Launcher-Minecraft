@@ -12,13 +12,21 @@ import net.xploitlauncher.managers.VersionManager;
 import net.xploitlauncher.util.FileUtil;
 import net.xploitlauncher.util.MinecraftUtil;
 
-import java.io.File;
-import java.io.IOException;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashSet;
@@ -42,7 +50,9 @@ public final class ModpackInstaller {
     private static final String FABRIC_META = "https://meta.fabricmc.net/v2/versions/loader/";
     private static final String QUILT_META = "https://meta.quiltmc.org/v3/versions/loader/";
     private static final String FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge/";
+    private static final String FORGE_MIRROR = "https://maven.creeperhost.net/net/minecraftforge/forge/";
     private static final String NEOFORGE_MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge/";
+    private static final int INSTALLER_ATTEMPTS = 3;
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
 
     private ModpackInstaller() {
@@ -305,8 +315,7 @@ public final class ModpackInstaller {
 
         Path installer = Files.createTempFile("xploit-" + target.loader + "-", "-installer.jar");
         try {
-            report(status, "Downloading the " + target.loader + " " + target.loaderVersion + " installer...");
-            FpsBoosterService.downloadFile(installerUrl(target), installer.toFile());
+            downloadInstaller(target, installer.toFile(), status, checkCancelled);
             report(status, "Running the " + target.loader + " installer for Minecraft " + target.mcVersion
                     + " - it fetches the loader's libraries and patches the client jar, this takes a while...");
             runLoaderInstaller(installer, base, target, status, checkCancelled);
@@ -394,12 +403,106 @@ public final class ModpackInstaller {
         return target.mcVersion + "-forge-" + target.loaderVersion;
     }
 
-    private static String installerUrl(PackTarget target) {
+    private static List<String> installerUrls(PackTarget target) {
+        List<String> urls = new ArrayList<>();
         if ("neoforge".equals(target.loader)) {
-            return NEOFORGE_MAVEN + target.loaderVersion + "/neoforge-" + target.loaderVersion + "-installer.jar";
+            urls.add(NEOFORGE_MAVEN + target.loaderVersion + "/neoforge-" + target.loaderVersion + "-installer.jar");
+            return urls;
         }
         String artifact = target.mcVersion + "-" + target.loaderVersion;
-        return FORGE_MAVEN + artifact + "/forge-" + artifact + "-installer.jar";
+        String path = artifact + "/forge-" + artifact + "-installer.jar";
+        urls.add(FORGE_MAVEN + path);
+        urls.add(FORGE_MIRROR + path);
+        return urls;
+    }
+
+    /**
+     * The installer jar is a single point of failure for the whole pack install, so
+     * it gets a longer timeout, retries against the mirrored maven and a second
+     * connect attempt instead of failing the install on one slow handshake.
+     */
+    private static void downloadInstaller(PackTarget target, File dest, Consumer<String> status,
+                                          Runnable checkCancelled) throws IOException {
+        List<String> urls = installerUrls(target);
+        IOException last = null;
+        for (int attempt = 1; attempt <= INSTALLER_ATTEMPTS; attempt++) {
+            for (String url : urls) {
+                report(status, "Downloading the " + target.loader + " " + target.loaderVersion + " installer"
+                        + (attempt > 1 ? " (attempt " + attempt + "/" + INSTALLER_ATTEMPTS + ")" : "") + "...");
+                try {
+                    download(url, dest, checkCancelled);
+                    if (dest.length() > 0) {
+                        return;
+                    }
+                    last = new IOException("the download was empty");
+                } catch (IOException ex) {
+                    last = ex;
+                    log.warn("Installer download from {} failed: {}", url, ex.toString());
+                }
+            }
+            if (attempt < INSTALLER_ATTEMPTS) {
+                if (checkCancelled != null) {
+                    checkCancelled.run();
+                }
+                try {
+                    Thread.sleep(2000L * attempt);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        throw new IOException("Could not download the " + target.loader + " " + target.loaderVersion
+                + " installer: " + (last == null ? "unknown error" : last.getMessage()), last);
+    }
+
+    /** Streams a URL to a file, following redirects and honouring cancellation. */
+    private static void download(String urlStr, File dest, Runnable checkCancelled) throws IOException {
+        String current = urlStr;
+        HttpURLConnection conn = null;
+        for (int hop = 0; hop < 6; hop++) {
+            conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setRequestProperty("User-Agent", "XploitLauncher");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(30000);
+            conn.setReadTimeout(60000);
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.isEmpty()) {
+                    throw new IOException("HTTP " + code + " redirect with no Location from " + current);
+                }
+                current = new URL(new URL(current), location).toString();
+                continue;
+            }
+            if (code < 200 || code >= 300) {
+                throw new IOException("HTTP " + code + " from " + current);
+            }
+            break;
+        }
+        if (conn == null) {
+            throw new IOException("Too many redirects for " + urlStr);
+        }
+        File part = new File(dest.getPath() + ".part");
+        try {
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+                byte[] buffer = new byte[65536];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    if (checkCancelled != null) {
+                        checkCancelled.run();
+                    }
+                    out.write(buffer, 0, read);
+                }
+            }
+            if (part.length() < 1024) {
+                throw new IOException("the download was too small to be an installer");
+            }
+            Files.move(part.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(part.toPath());
+        }
     }
 
     private static String findInstalledId(File versionsDir, Set<String> before, String expectedId) {
