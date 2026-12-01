@@ -14,11 +14,16 @@ import net.xploitlauncher.util.MinecraftUtil;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -28,13 +33,16 @@ import java.util.function.Consumer;
  *
  * <p>Fabric and Quilt publish a ready profile JSON on their meta APIs, which is
  * exactly the version file this launcher reads from {@code versions/<id>/<id>.json}.
- * Forge/NeoForge packs need the loader's installer (transformers), so they are
- * reported as unsupported instead of being faked with a broken profile.</p>
+ * Forge/NeoForge build that file with their own installer (processors, binary
+ * patching), so for those the loader's official installer is run headless instead
+ * of faking a profile that could never start the game.</p>
  */
 @Slf4j
 public final class ModpackInstaller {
     private static final String FABRIC_META = "https://meta.fabricmc.net/v2/versions/loader/";
     private static final String QUILT_META = "https://meta.quiltmc.org/v3/versions/loader/";
+    private static final String FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge/";
+    private static final String NEOFORGE_MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge/";
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
 
     private ModpackInstaller() {
@@ -55,11 +63,18 @@ public final class ModpackInstaller {
             return !loader.isEmpty();
         }
 
-        /** Fabric/Quilt can be created here; Forge/NeoForge need their installer. */
+        /** Whether a launchable instance can be built for this loader. */
         public boolean isSupported() {
-            return ("fabric".equals(loader) || "quilt".equals(loader))
+            boolean known = "fabric".equals(loader) || "quilt".equals(loader)
+                    || "forge".equals(loader) || "neoforge".equals(loader);
+            return known
                     && !loaderVersion.isEmpty()
                     && !mcVersion.isEmpty();
+        }
+
+        /** Forge/NeoForge have to be installed by the loader's own installer. */
+        public boolean needsInstaller() {
+            return "forge".equals(loader) || "neoforge".equals(loader);
         }
 
         public String describeLoader() {
@@ -148,6 +163,9 @@ public final class ModpackInstaller {
         }
         if (checkCancelled != null) {
             checkCancelled.run();
+        }
+        if (target.needsInstaller()) {
+            return installWithLoaderInstaller(target, status, checkCancelled);
         }
         String baseUrl = "fabric".equals(target.loader) ? FABRIC_META : QUILT_META;
         String url = baseUrl + target.mcVersion + "/" + target.loaderVersion + "/profile/json";
@@ -246,6 +264,217 @@ public final class ModpackInstaller {
             throw new IOException("Could not create the instance folder " + dir);
         }
         return dir;
+    }
+
+    /**
+     * Builds a Forge/NeoForge instance with the loader's own installer.
+     *
+     * <p>Those loaders publish no ready profile: their version file and libraries
+     * come out of a processor pipeline that patches the vanilla client jar.
+     * Re-implementing that pipeline here would only be a copy of their installer,
+     * so the official one is downloaded and run headless with
+     * {@code --installClient} - the same work the installer does when a player runs
+     * it by hand, minus the window.</p>
+     */
+    private static String installWithLoaderInstaller(PackTarget target, Consumer<String> status,
+                                                     Runnable checkCancelled) throws IOException {
+        File base = MinecraftUtil.getWorkingDirectory(false);
+        File versionsDir = new File(base, "versions");
+        String expectedId = expectedInstanceId(target);
+        Set<String> before = listDirectories(versionsDir);
+
+        // The installer writes its version file last, so an existing one means the
+        // loader is complete and the whole processor run can be skipped.
+        File existing = new File(new File(versionsDir, expectedId), expectedId + ".json");
+        if (existing.isFile()) {
+            report(status, target.loader + " " + target.loaderVersion + " is already installed as " + expectedId);
+            stampFamily(expectedId, existing);
+            XploitLauncher launcher = XploitLauncher.getInstance();
+            if (launcher != null && launcher.getVersionManager() != null) {
+                launcher.getVersionManager().startRefresh(true);
+            }
+            return expectedId;
+        }
+
+        // The installer stops with "you need to run the launcher first" unless the
+        // target already has a launcher profile file.
+        File profiles = new File(base, "launcher_profiles.json");
+        if (!profiles.isFile()) {
+            FileUtil.writeFile(profiles, "{\"profiles\":{}}");
+        }
+
+        Path installer = Files.createTempFile("xploit-" + target.loader + "-", "-installer.jar");
+        try {
+            report(status, "Downloading the " + target.loader + " " + target.loaderVersion + " installer...");
+            FpsBoosterService.downloadFile(installerUrl(target), installer.toFile());
+            report(status, "Running the " + target.loader + " installer for Minecraft " + target.mcVersion
+                    + " - it fetches the loader's libraries and patches the client jar, this takes a while...");
+            runLoaderInstaller(installer, base, target, status, checkCancelled);
+        } finally {
+            try {
+                Files.deleteIfExists(installer);
+            } catch (IOException ex) {
+                log.debug("Could not delete {}: {}", installer, ex.getMessage());
+            }
+        }
+
+        String id = findInstalledId(versionsDir, before, expectedId);
+        if (id == null) {
+            throw new IOException("The " + target.loader + " " + target.loaderVersion
+                    + " installer did not write a version file into " + versionsDir);
+        }
+        stampFamily(id, new File(new File(versionsDir, id), id + ".json"));
+        log.info("Installed {} {} as instance {}", target.loader, target.loaderVersion, id);
+
+        // Picks the new folder up and refreshes the version list in the UI.
+        XploitLauncher launcher = XploitLauncher.getInstance();
+        if (launcher != null && launcher.getVersionManager() != null) {
+            launcher.getVersionManager().startRefresh(true);
+        }
+        return id;
+    }
+
+    private static void runLoaderInstaller(Path installer, File base, PackTarget target,
+                                           Consumer<String> status, Runnable checkCancelled) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder(javaExecutable(), "-jar", installer.toAbsolutePath().toString(),
+                "--installClient", base.getAbsolutePath());
+        builder.directory(base);
+        builder.redirectErrorStream(true);
+        Process process = builder.start();
+        StringBuilder tail = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (checkCancelled != null) {
+                    try {
+                        checkCancelled.run();
+                    } catch (RuntimeException cancelled) {
+                        process.destroy();
+                        throw cancelled;
+                    }
+                }
+                tail.append(line).append('\n');
+                if (tail.length() > 8000) {
+                    tail.delete(0, tail.length() - 8000);
+                }
+                String trimmed = line.trim();
+                // The patching lines are thousands of one-liners; keep them out of
+                // the status bar so it still moves instead of flickering.
+                if (!trimmed.isEmpty() && !trimmed.startsWith("Patching ") && !trimmed.startsWith("Extracting ")) {
+                    report(status, target.loader + " installer: " + shorten(trimmed, 110));
+                }
+            }
+        }
+
+        int exit;
+        try {
+            exit = process.waitFor();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            process.destroy();
+            throw new IOException("Interrupted while running the " + target.loader + " installer", ex);
+        }
+        if (exit != 0) {
+            throw new IOException("The " + target.loader + " " + target.loaderVersion + " installer failed (exit "
+                    + exit + "): " + tailOf(tail.toString(), 6));
+        }
+        // The installer exits 0 even when it gives up, so its own error line counts.
+        if (tail.indexOf("There was an error during installation") >= 0) {
+            throw new IOException("The " + target.loader + " " + target.loaderVersion
+                    + " installer reported an error: " + tailOf(tail.toString(), 6));
+        }
+    }
+
+    /** Id the loader's installer is expected to use; falls back to a scan if it differs. */
+    private static String expectedInstanceId(PackTarget target) {
+        if ("neoforge".equals(target.loader)) {
+            return "neoforge-" + target.loaderVersion;
+        }
+        return target.mcVersion + "-forge-" + target.loaderVersion;
+    }
+
+    private static String installerUrl(PackTarget target) {
+        if ("neoforge".equals(target.loader)) {
+            return NEOFORGE_MAVEN + target.loaderVersion + "/neoforge-" + target.loaderVersion + "-installer.jar";
+        }
+        String artifact = target.mcVersion + "-" + target.loaderVersion;
+        return FORGE_MAVEN + artifact + "/forge-" + artifact + "-installer.jar";
+    }
+
+    private static String findInstalledId(File versionsDir, Set<String> before, String expectedId) {
+        File expected = new File(new File(versionsDir, expectedId), expectedId + ".json");
+        if (expected.isFile()) {
+            return expectedId;
+        }
+        String found = null;
+        for (String name : listDirectories(versionsDir)) {
+            if (before.contains(name) || !name.toLowerCase(Locale.ROOT).contains("forge")) {
+                continue;
+            }
+            if (new File(new File(versionsDir, name), name + ".json").isFile()) {
+                found = name;
+            }
+        }
+        return found;
+    }
+
+    /** Writes the family the folder rules use, since installers do not set it. */
+    private static void stampFamily(String id, File jsonFile) throws IOException {
+        JsonObject profile;
+        try {
+            profile = JsonParser.parseString(new String(Files.readAllBytes(jsonFile.toPath()), StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+        } catch (Exception ex) {
+            throw new IOException("Could not read " + jsonFile + ": " + ex.getMessage(), ex);
+        }
+        if (hasText(profile, "family")) {
+            return;
+        }
+        profile.addProperty("family", familyFor(id, string(profile, "inheritsFrom")));
+        FileUtil.writeFile(jsonFile, profile.toString());
+    }
+
+    private static Set<String> listDirectories(File dir) {
+        Set<String> names = new LinkedHashSet<>();
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File file : files) {
+                if (file.isDirectory()) {
+                    names.add(file.getName());
+                }
+            }
+        }
+        return names;
+    }
+
+    private static String javaExecutable() {
+        File bin = new File(System.getProperty("java.home", ""), "bin");
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        File exe = new File(bin, windows ? "java.exe" : "java");
+        return exe.isFile() ? exe.getAbsolutePath() : "java";
+    }
+
+    private static void report(Consumer<String> status, String message) {
+        log.info(message);
+        if (status != null) {
+            status.accept(message);
+        }
+    }
+
+    private static String shorten(String text, int max) {
+        return text.length() <= max ? text : text.substring(0, max - 1) + "\u2026";
+    }
+
+    private static String tailOf(String text, int lines) {
+        String[] all = text.split("\\R");
+        StringBuilder tail = new StringBuilder();
+        for (int i = Math.max(0, all.length - lines); i < all.length; i++) {
+            if (!all[i].trim().isEmpty()) {
+                tail.append(all[i].trim()).append(i + 1 < all.length ? " | " : "");
+            }
+        }
+        return shorten(tail.toString(), 400);
     }
 
     /**

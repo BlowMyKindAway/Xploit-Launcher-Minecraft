@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
 import net.minecraft.launcher.updater.VersionSyncInfo;
 import net.xploitlauncher.XploitLauncher;
+import net.xploitlauncher.configuration.Configuration;
 import net.xploitlauncher.mods.FpsBoosterService;
 import net.xploitlauncher.mods.ModpackInstaller;
 import net.xploitlauncher.mods.ModUpdateService;
@@ -1613,7 +1614,33 @@ public class ModManagerPanel extends CenterPanel {
         }
         String instanceId = ModpackInstaller.createInstance(target, this::setStatus, this::checkInstallCancelled);
         setStatus("Created instance " + instanceId + " for " + target.describeLoader());
+        offerSeparateInstances(instanceId);
         return instanceId;
+    }
+
+    /**
+     * A pack is the moment a shared game folder starts to hurt: its mods and
+     * configs would mix with every other version. Asked before the pack's files
+     * are written, so answering yes puts them straight into the instance folder.
+     */
+    private void offerSeparateInstances(String instanceId) {
+        Configuration.SeparateDirs separateDirs = XploitLauncher.getInstance().getSettings().getSeparateDirs();
+        if (separateDirs != null && separateDirs != Configuration.SeparateDirs.NONE) {
+            return;
+        }
+        File base = MinecraftUtil.getWorkingDirectory(false);
+        boolean enable = Alert.showQuestion("Separate game folders",
+                "Instance " + instanceId + " is ready, but separate game folders are off, so this pack's mods\n"
+                        + "and configs would be written into the shared folder " + base.getAbsolutePath() + ".\n\n"
+                        + "Turn on one game folder per version family now? (Recommended)\n\n"
+                        + "Versions then use home/<family> folders. Files already in " + base.getName()
+                        + " stay where they are; only new installs and the game use the separate folders.");
+        if (!enable) {
+            setStatus("Pack will share " + base.getAbsolutePath() + " (separate game folders are off)");
+            return;
+        }
+        XploitLauncher.getInstance().getSettings().setSeparateDirs(Configuration.SeparateDirs.FAMILY);
+        setStatus("Separate game folders enabled - this pack gets its own instance folder");
     }
 
     private static JsonObject readZipJson(File zipFile, String entryName) throws IOException {
