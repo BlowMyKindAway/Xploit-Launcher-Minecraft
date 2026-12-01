@@ -33,8 +33,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -710,7 +714,7 @@ public class ModManagerPanel extends CenterPanel {
         return text.toString();
     }
 
-    private JsonObject pickModrinthVersion(ProjectHit hit, String mcVer, String loader) throws IOException {
+    private JsonObject pickModrinthVersion(String projectId, String projectTitle, String mcVer, String loader) throws IOException {
         // Exact match first, then relax the filters one by one so a project without a
         // build for the selected loader/version still installs something usable.
         String[][] attempts = new String[][]{
@@ -722,7 +726,7 @@ public class ModManagerPanel extends CenterPanel {
         for (String[] attempt : attempts) {
             String version = attempt[0];
             String modLoader = attempt[1];
-            StringBuilder url = new StringBuilder(MODRINTH_API + "/project/" + hit.projectId + "/version?");
+            StringBuilder url = new StringBuilder(MODRINTH_API + "/project/" + projectId + "/version?");
             if (!version.isEmpty()) {
                 url.append("game_versions=").append(URLEncoder.encode("[\"" + version + "\"]", "UTF-8")).append("&");
             }
@@ -733,7 +737,7 @@ public class ModManagerPanel extends CenterPanel {
             try {
                 versions = JsonParser.parseString(FpsBoosterService.httpGetString(url.toString())).getAsJsonArray();
             } catch (IOException ex) {
-                log.warn("Modrinth version lookup failed for {}: {}", hit.title, ex.getMessage());
+                log.warn("Modrinth version lookup failed for {}: {}", projectTitle, ex.getMessage());
                 continue;
             }
             if (versions.size() == 0) {
@@ -743,20 +747,24 @@ public class ModManagerPanel extends CenterPanel {
             if (!version.equals(mcVer) || !modLoader.equals(loader)) {
                 // A build for another loader or MC version can break the instance,
                 // so it is only installed after an explicit confirmation.
-                if (!confirmInexactMatch(hit.title, describeTarget(mcVer, loader), describeModrinthVersion(candidate))) {
+                if (!confirmInexactMatch(projectTitle, describeTarget(mcVer, loader), describeModrinthVersion(candidate))) {
                     return null;
                 }
-                setStatus("Installing closest match for " + hit.title + "...");
+                setStatus("Installing closest match for " + projectTitle + "...");
             }
             return candidate;
         }
-        throw new IOException("No Modrinth build found for " + hit.title
+        throw new IOException("No Modrinth build found for " + projectTitle
                 + (mcVer.isEmpty() ? "" : " (MC " + mcVer + ")")
                 + (loader.isEmpty() ? "" : " (" + loader + ")"));
     }
 
     private void installFromModrinth(ProjectHit hit, String mcVer, String loader) throws IOException {
-        JsonObject latest = pickModrinthVersion(hit, mcVer, loader);
+        installFromModrinth(hit, mcVer, loader, true);
+    }
+
+    private void installFromModrinth(ProjectHit hit, String mcVer, String loader, boolean handleDependencies) throws IOException {
+        JsonObject latest = pickModrinthVersion(hit.projectId, hit.title, mcVer, loader);
         if (latest == null) {
             setStatus("Install cancelled: no exact build for " + hit.title
                     + " (" + describeTarget(mcVer, loader) + ")");
@@ -780,7 +788,12 @@ public class ModManagerPanel extends CenterPanel {
         String sha1 = hashOf(primaryFile, "sha1");
         String sha512 = hashOf(primaryFile, "sha512");
 
-        if ("modpack".equals(hit.projectType) || filename.endsWith(".mrpack")) {
+        boolean isModpack = "modpack".equals(hit.projectType) || filename.endsWith(".mrpack");
+        if (!isModpack && handleDependencies) {
+            installRequiredDependenciesModrinth(latest, hit, mcVer, loader);
+        }
+
+        if (isModpack) {
             File tmpPack = File.createTempFile("xploit-pack-", ".mrpack");
             try {
                 setStatus("Downloading modpack " + filename + "...");
@@ -794,7 +807,7 @@ public class ModManagerPanel extends CenterPanel {
         }
     }
 
-    private JsonObject pickCurseForgeFile(ProjectHit hit, String mcVer, String loader) throws IOException {
+    private JsonObject pickCurseForgeFile(String projectId, String projectTitle, String mcVer, String loader) throws IOException {
         int loaderId = curseForgeLoaderId(loader);
         String loaderParam = loaderId > 0 ? String.valueOf(loaderId) : "";
         String[][] attempts = new String[][]{
@@ -804,7 +817,7 @@ public class ModManagerPanel extends CenterPanel {
                 {"", ""}
         };
         for (String[] attempt : attempts) {
-            StringBuilder url = new StringBuilder(CURSEFORGE_API + "/mods/" + hit.projectId + "/files?pageSize=10");
+            StringBuilder url = new StringBuilder(CURSEFORGE_API + "/mods/" + projectId + "/files?pageSize=10");
             if (!attempt[0].isEmpty()) {
                 url.append("&gameVersion=").append(URLEncoder.encode(attempt[0], "UTF-8"));
             }
@@ -816,7 +829,7 @@ public class ModManagerPanel extends CenterPanel {
                 JsonObject root = JsonParser.parseString(FpsBoosterService.httpGetString(url.toString())).getAsJsonObject();
                 files = root.getAsJsonArray("data");
             } catch (IOException ex) {
-                log.warn("CurseForge file lookup failed for {}: {}", hit.title, ex.getMessage());
+                log.warn("CurseForge file lookup failed for {}: {}", projectTitle, ex.getMessage());
                 continue;
             }
             if (files == null || files.size() == 0) {
@@ -824,20 +837,24 @@ public class ModManagerPanel extends CenterPanel {
             }
             JsonObject candidate = files.get(0).getAsJsonObject();
             if (!attempt[0].equals(mcVer) || !attempt[1].equals(loaderParam)) {
-                if (!confirmInexactMatch(hit.title, describeTarget(mcVer, loader), describeCurseForgeFile(candidate))) {
+                if (!confirmInexactMatch(projectTitle, describeTarget(mcVer, loader), describeCurseForgeFile(candidate))) {
                     return null;
                 }
-                setStatus("Installing closest match for " + hit.title + "...");
+                setStatus("Installing closest match for " + projectTitle + "...");
             }
             return candidate;
         }
-        throw new IOException("No CurseForge file found for " + hit.title
+        throw new IOException("No CurseForge file found for " + projectTitle
                 + (mcVer.isEmpty() ? "" : " (MC " + mcVer + ")")
                 + (loader.isEmpty() ? "" : " (" + loader + ")"));
     }
 
     private void installFromCurseForge(ProjectHit hit, String mcVer, String loader) throws IOException {
-        JsonObject fileObj = pickCurseForgeFile(hit, mcVer, loader);
+        installFromCurseForge(hit, mcVer, loader, true);
+    }
+
+    private void installFromCurseForge(ProjectHit hit, String mcVer, String loader, boolean handleDependencies) throws IOException {
+        JsonObject fileObj = pickCurseForgeFile(hit.projectId, hit.title, mcVer, loader);
         if (fileObj == null) {
             setStatus("Install cancelled: no exact build for " + hit.title
                     + " (" + describeTarget(mcVer, loader) + ")");
@@ -851,6 +868,9 @@ public class ModManagerPanel extends CenterPanel {
                         fileId / 1000, fileId % 1000, URLEncoder.encode(filename, "UTF-8").replace("+", "%20"));
 
         String sha1 = hashOf(fileObj, "sha1");
+        if (!"modpack".equals(hit.projectType) && handleDependencies) {
+            installRequiredDependenciesCurseForge(fileObj, hit, mcVer, loader);
+        }
         if ("modpack".equals(hit.projectType)) {
             File tmpPack = File.createTempFile("xploit-cfpack-", ".zip");
             try {
@@ -1038,6 +1058,197 @@ public class ModManagerPanel extends CenterPanel {
                 + "\n\nRun the install again to retry the missing files.";
         setStatus(label + " installed with " + failures.size() + " missing file(s)");
         SwingUtilities.invokeLater(() -> Alert.showWarning("Modpack incomplete", message));
+    }
+
+    /**
+     * Modrinth lists required dependencies per version. Already installed ones are
+     * matched by mod id (the project slug) so nothing is installed twice, and the
+     * rest only go in after the user confirms.
+     */
+    private void installRequiredDependenciesModrinth(JsonObject version, ProjectHit hit,
+                                                     String mcVer, String loader) throws IOException {
+        installRequiredDependencies(hit,
+                resolveMissingModrinthDependencies(version, hit),
+                dep -> installFromModrinth(dep, mcVer, loader, false));
+    }
+
+    /** CurseForge marks required dependencies with relationType 3. */
+    private void installRequiredDependenciesCurseForge(JsonObject file, ProjectHit hit,
+                                                       String mcVer, String loader) throws IOException {
+        installRequiredDependencies(hit,
+                resolveMissingCurseForgeDependencies(file, hit),
+                dep -> installFromCurseForge(dep, mcVer, loader, false));
+    }
+
+    @FunctionalInterface
+    private interface DependencyInstaller {
+        void install(ProjectHit dep) throws Exception;
+    }
+
+    private void installRequiredDependencies(ProjectHit hit, List<ProjectHit> missing,
+                                             DependencyInstaller installer) {
+        if (missing.isEmpty()) {
+            return;
+        }
+        if (!confirmDependencies(hit.title, missing)) {
+            setStatus("Installing " + hit.title + " without its " + missing.size() + " required dependency(ies)");
+            return;
+        }
+        for (ProjectHit dep : missing) {
+            setStatus("Installing dependency " + dep.title + "...");
+            try {
+                installer.install(dep);
+            } catch (Exception ex) {
+                log.warn("Could not install dependency {}", dep.title, ex);
+                final String message = dep.title + " could not be installed:\n" + ex.getMessage();
+                SwingUtilities.invokeLater(() -> Alert.showWarning("Dependency skipped", message));
+            }
+        }
+    }
+
+    private List<ProjectHit> resolveMissingModrinthDependencies(JsonObject version, ProjectHit hit) {
+        JsonArray deps = version.has("dependencies") ? version.getAsJsonArray("dependencies") : null;
+        if (deps == null || deps.size() == 0) {
+            return new ArrayList<>();
+        }
+        List<String> ids = new ArrayList<>();
+        for (JsonElement element : deps) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject dep = element.getAsJsonObject();
+            String type = dep.has("dependency_type") ? dep.get("dependency_type").getAsString() : "";
+            if (!"required".equals(type) || !dep.has("project_id")) {
+                continue;
+            }
+            String id = dep.get("project_id").getAsString();
+            if (id.equals(hit.projectId) || ids.contains(id)) {
+                continue;
+            }
+            ids.add(id);
+        }
+        if (ids.isEmpty()) {
+            return new ArrayList<>();
+        }
+
+        Map<String, String[]> projects = fetchModrinthProjects(ids);
+        Set<String> installed = installedModIds();
+        List<ProjectHit> missing = new ArrayList<>();
+        for (String id : ids) {
+            String[] info = projects.get(id);
+            if (info == null) {
+                continue;
+            }
+            if (installed.contains(info[1].toLowerCase(Locale.ROOT))
+                    || installed.contains(info[0].toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            missing.add(new ProjectHit("Modrinth", id, info[0], "dependency",
+                    "Required dependency", 0L, "mod", "", new ArrayList<>()));
+        }
+        return missing;
+    }
+
+    private List<ProjectHit> resolveMissingCurseForgeDependencies(JsonObject file, ProjectHit hit) {
+        if (!file.has("dependencies") || !file.get("dependencies").isJsonArray()) {
+            return new ArrayList<>();
+        }
+        Set<String> installed = installedModIds();
+        List<ProjectHit> missing = new ArrayList<>();
+        for (JsonElement element : file.getAsJsonArray("dependencies")) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject dep = element.getAsJsonObject();
+            int relation = dep.has("relationType") ? dep.get("relationType").getAsInt() : 0;
+            if (relation != 3 || !dep.has("modId")) {
+                continue;
+            }
+            String modId = String.valueOf(dep.get("modId").getAsLong());
+            if (modId.equals(hit.projectId)) {
+                continue;
+            }
+            try {
+                JsonObject project = JsonParser.parseString(
+                                FpsBoosterService.httpGetString(CURSEFORGE_API + "/mods/" + modId))
+                        .getAsJsonObject().getAsJsonObject("data");
+                String name = project.has("name") ? project.get("name").getAsString() : modId;
+                String slug = project.has("slug") ? project.get("slug").getAsString() : name;
+                String flatName = name.toLowerCase(Locale.ROOT).replace(" ", "");
+                if (installed.contains(slug.toLowerCase(Locale.ROOT)) || installed.contains(flatName)) {
+                    continue;
+                }
+                missing.add(new ProjectHit("CurseForge", modId, name, "dependency",
+                        "Required dependency", 0L, "mod", "", new ArrayList<>()));
+            } catch (Exception ex) {
+                log.warn("Could not resolve CurseForge dependency {}", modId, ex);
+            }
+        }
+        return missing;
+    }
+
+    private boolean confirmDependencies(String projectTitle, List<ProjectHit> dependencies) {
+        StringBuilder list = new StringBuilder();
+        int shown = Math.min(dependencies.size(), 10);
+        for (int i = 0; i < shown; i++) {
+            ProjectHit dep = dependencies.get(i);
+            list.append("\n- ").append(dep.title).append("  (").append(dep.source).append(")");
+        }
+        if (dependencies.size() > shown) {
+            list.append("\n- ... and ").append(dependencies.size() - shown).append(" more");
+        }
+        return Alert.showQuestion("Install required dependencies?",
+                "\"" + projectTitle + "\" needs " + dependencies.size()
+                        + " more mod(s) to work:" + list
+                        + "\n\nInstall them as well? Choose No to install only "
+                        + projectTitle + " (it will probably not load).");
+    }
+
+    private static Map<String, String[]> fetchModrinthProjects(List<String> projectIds) {
+        Map<String, String[]> projects = new HashMap<>();
+        JsonArray ids = new JsonArray();
+        for (String id : projectIds) {
+            ids.add(id);
+        }
+        try {
+            String url = MODRINTH_API + "/projects?ids=" + URLEncoder.encode(ids.toString(), "UTF-8");
+            JsonArray data = JsonParser.parseString(FpsBoosterService.httpGetString(url)).getAsJsonArray();
+            for (JsonElement element : data) {
+                JsonObject project = element.getAsJsonObject();
+                if (!project.has("id")) {
+                    continue;
+                }
+                String slug = project.has("slug") ? project.get("slug").getAsString()
+                        : project.get("id").getAsString();
+                String title = project.has("title") ? project.get("title").getAsString() : slug;
+                projects.put(project.get("id").getAsString(), new String[]{title, slug});
+            }
+        } catch (Exception ex) {
+            log.warn("Could not resolve Modrinth dependencies: {}", ex.getMessage());
+        }
+        return projects;
+    }
+
+    private Set<String> installedModIds() {
+        Set<String> ids = new LinkedHashSet<>();
+        File[] files = getTargetFolder("mods").listFiles();
+        if (files == null) {
+            return ids;
+        }
+        for (File file : files) {
+            String name = file.getName();
+            if (name.startsWith(".")) {
+                continue;
+            }
+            if (!name.endsWith(".jar") && !name.endsWith(".jar.disabled")) {
+                continue;
+            }
+            String modId = readModId(file);
+            if (modId != null) {
+                ids.add(modId.toLowerCase(Locale.ROOT));
+            }
+        }
+        return ids;
     }
 
     private static String hashOf(JsonObject file, String kind) {
