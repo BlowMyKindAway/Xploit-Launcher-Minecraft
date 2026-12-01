@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
 import net.minecraft.launcher.updater.VersionSyncInfo;
 import net.xploitlauncher.mods.FpsBoosterService;
+import net.xploitlauncher.mods.ModUpdateService;
 import net.xploitlauncher.ui.alert.Alert;
 import net.xploitlauncher.ui.center.CenterPanel;
 import net.xploitlauncher.ui.images.Images;
@@ -89,6 +90,7 @@ public class ModManagerPanel extends CenterPanel {
     private final JList<FileEntry> folderList;
     private final JCheckBox autoFpsCheck;
     private final JButton syncFpsBtn;
+    private final JButton checkUpdatesBtn;
 
     public ModManagerPanel(DefaultScene scene) {
         super(settingsTheme, new Insets(8, 12, 10, 12));
@@ -234,10 +236,16 @@ public class ModManagerPanel extends CenterPanel {
         openFolderBtn.setFocusable(false);
         openFolderBtn.addActionListener(e -> OS.openFolder(getTargetFolder((String) folderCombo.getSelectedItem())));
 
+        checkUpdatesBtn = new JButton("Check Mod Updates");
+        checkUpdatesBtn.setFocusable(false);
+        checkUpdatesBtn.setToolTipText("Match installed jars against Modrinth and update them safely");
+        checkUpdatesBtn.addActionListener(e -> checkModUpdates());
+
         folderBar.add(new JLabel("Folder:"));
         folderBar.add(folderCombo);
         folderBar.add(refreshFilesBtn);
         folderBar.add(openFolderBtn);
+        folderBar.add(checkUpdatesBtn);
 
         folderModel = new DefaultListModel<>();
         folderList = new JList<>(folderModel);
@@ -1216,6 +1224,95 @@ public class ModManagerPanel extends CenterPanel {
                 }
             }
         }
+    }
+
+    private void checkModUpdates() {
+        final File modsDir = getTargetFolder("mods");
+        final String loader = resolveEffectiveLoader();
+        final String mcVer = mcVersionField.getText().trim();
+
+        checkUpdatesBtn.setEnabled(false);
+        setStatus("Checking installed mods against Modrinth...");
+
+        AsyncThread.execute(() -> {
+            try {
+                List<ModUpdateService.UpdateInfo> updates = ModUpdateService.check(modsDir, loader, mcVer);
+                SwingUtilities.invokeLater(() -> {
+                    checkUpdatesBtn.setEnabled(true);
+                    if (updates.isEmpty()) {
+                        setStatus("No updates found for Modrinth mods in this instance.");
+                        Alert.showMessage("Mod updates",
+                                "No updates found.\n\nOnly mods whose jar is known to Modrinth can be checked;"
+                                        + " CurseForge or manually downloaded jars are skipped.");
+                        return;
+                    }
+                    showUpdateDialog(updates);
+                });
+            } catch (Exception ex) {
+                log.warn("Mod update check failed", ex);
+                SwingUtilities.invokeLater(() -> {
+                    checkUpdatesBtn.setEnabled(true);
+                    setStatus("Update check failed: " + ex.getMessage());
+                });
+            }
+        });
+    }
+
+    private void showUpdateDialog(List<ModUpdateService.UpdateInfo> updates) {
+        JList<ModUpdateService.UpdateInfo> list = new JList<>(
+                updates.toArray(new ModUpdateService.UpdateInfo[0]));
+        list.setSelectionInterval(0, updates.size() - 1);
+        list.setVisibleRowCount(Math.min(updates.size(), 12));
+
+        JScrollPane scroll = new JScrollPane(list);
+        scroll.setPreferredSize(new Dimension(560, Math.min(updates.size(), 12) * 22 + 12));
+
+        JPanel wrapper = new JPanel(new BorderLayout(0, 6));
+        wrapper.add(new JLabel(updates.size() + " update(s) available: " + describeTarget(
+                mcVersionField.getText().trim(), resolveEffectiveLoader())), BorderLayout.NORTH);
+        wrapper.add(scroll, BorderLayout.CENTER);
+
+        int choice = JOptionPane.showConfirmDialog(this, wrapper, "Mod updates",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) {
+            setStatus("Update cancelled");
+            return;
+        }
+        List<ModUpdateService.UpdateInfo> selected = list.getSelectedValuesList();
+        if (selected.isEmpty()) {
+            setStatus("No update selected");
+            return;
+        }
+        applyModUpdates(selected);
+    }
+
+    private void applyModUpdates(List<ModUpdateService.UpdateInfo> updates) {
+        checkUpdatesBtn.setEnabled(false);
+        AsyncThread.execute(() -> {
+            List<String> failures = new ArrayList<>();
+            int updated = 0;
+            for (ModUpdateService.UpdateInfo info : updates) {
+                setStatus("Updating " + info.title + " " + info.currentVersion + " -> " + info.newVersion + "...");
+                try {
+                    ModUpdateService.apply(info);
+                    updated++;
+                } catch (IOException ex) {
+                    log.warn("Could not update {}", info.title, ex);
+                    failures.add(info.title + " (" + ex.getMessage() + ")");
+                }
+            }
+            final int updatedCount = updated;
+            SwingUtilities.invokeLater(() -> {
+                checkUpdatesBtn.setEnabled(true);
+                refreshFolderList();
+                setStatus("Updated " + updatedCount + " mod(s)"
+                        + (failures.isEmpty() ? "" : ", " + failures.size() + " failed"));
+                if (!failures.isEmpty()) {
+                    Alert.showWarning("Update incomplete", failures.size()
+                            + " mod(s) could not be updated:\n\n- " + String.join("\n- ", failures));
+                }
+            });
+        });
     }
 
     private void toggleSelectedFile() {

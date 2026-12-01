@@ -302,6 +302,36 @@ public class FpsBoosterService {
         }
     }
 
+    public static String httpPostJson(String urlStr, String jsonBody) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(20000);
+        conn.setDoOutput(true);
+        try (OutputStream out = conn.getOutputStream()) {
+            out.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+        }
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            throw new HttpStatusException(code, "HTTP " + code + " from " + urlStr);
+        }
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+            return sb.toString();
+        }
+    }
+
+    public static String sha1(File file) throws IOException {
+        return digest(file, "SHA-1");
+    }
+
     public static byte[] httpGetBytes(String urlStr, int maxBytes) throws IOException {
         HttpURLConnection conn = openWithRedirects(urlStr, 6000, 15000);
         int code = conn.getResponseCode();
