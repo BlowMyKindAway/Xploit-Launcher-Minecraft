@@ -1671,7 +1671,16 @@ public class ModManagerPanel extends CenterPanel {
     }
 
     private void checkModUpdates() {
-        final File modsDir = getTargetFolder("mods");
+        // Updates are written next to the jars found here, so an unresolved
+        // instance must not fall back to the shared base folder's mods.
+        final File modsDir;
+        try {
+            modsDir = requireTargetFolder("mods", "check mod updates");
+        } catch (IOException ex) {
+            setStatus("Update check skipped: " + ex.getMessage());
+            Alert.showWarning("Mod updates", ex.getMessage());
+            return;
+        }
         final String loader = resolveEffectiveLoader();
         final String mcVer = mcVersionField.getText().trim();
 
