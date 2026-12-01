@@ -102,7 +102,12 @@ public class FpsBoosterService {
         return new TargetInfo(loader, mcVer);
     }
 
-    public static File resolveGameDir(VersionSyncInfo syncInfo) {
+    /**
+     * Game folder of an instance, or {@code null} when it cannot be worked out
+     * (no version selected, or the version is not installed yet). Callers that
+     * can install into several folders should use this instead of guessing.
+     */
+    public static File resolveGameDirOrNull(VersionSyncInfo syncInfo) {
         Configuration cfg = XploitLauncher.getInstance().getSettings();
         File base = MinecraftUtil.getWorkingDirectory(false);
         if (syncInfo != null && syncInfo.getLocalCompleteVersion() != null) {
@@ -118,6 +123,22 @@ public class FpsBoosterService {
                 return new File(base, "home/" + dirName);
             }
         }
+        return null;
+    }
+
+    /**
+     * Game folder of an instance, falling back to the shared base folder. The
+     * fallback is logged so a file that lands in the base folder is never a
+     * surprise.
+     */
+    public static File resolveGameDir(VersionSyncInfo syncInfo) {
+        File dir = resolveGameDirOrNull(syncInfo);
+        if (dir != null) {
+            return dir;
+        }
+        File base = MinecraftUtil.getWorkingDirectory(false);
+        log.info("No instance folder for {} - using the shared base folder {}",
+                syncInfo == null ? "the selected version" : syncInfo.getID(), base);
         return base;
     }
 

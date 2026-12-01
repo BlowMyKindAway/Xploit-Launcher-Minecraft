@@ -5,15 +5,20 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
+import net.minecraft.launcher.versions.CompleteVersion;
 import net.xploitlauncher.XploitLauncher;
+import net.xploitlauncher.configuration.Configuration;
 import net.xploitlauncher.managers.VersionManager;
 import net.xploitlauncher.util.FileUtil;
 import net.xploitlauncher.util.MinecraftUtil;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
@@ -160,6 +165,12 @@ public final class ModpackInstaller {
         if (!hasText(profile, "type")) {
             profile.addProperty("type", "release");
         }
+        // The version's family decides its folder when separate game folders are on.
+        // Writing it here keeps the folder that is filled now the same one the game
+        // uses later, even when the parent version is not installed yet.
+        if (!hasText(profile, "family")) {
+            profile.addProperty("family", familyFor(id, string(profile, "inheritsFrom")));
+        }
         String now = OffsetDateTime.now().format(TIMESTAMP);
         if (!hasText(profile, "releaseTime")) {
             profile.addProperty("releaseTime", now);
@@ -182,10 +193,82 @@ public final class ModpackInstaller {
         return id;
     }
 
-    /** Game folder the new instance will use (honours the separate-dirs setting). */
-    public static File resolveInstanceDir(String instanceId) {
-        VersionManager manager = XploitLauncher.getInstance().getVersionManager();
-        return FpsBoosterService.resolveGameDir(manager.getVersionSyncInfo(instanceId));
+    /**
+     * Game folder for an instance this class just created. With separate game
+     * folders on this is {@code home/<family>} (or {@code home/<id>} in version
+     * mode). It deliberately never falls back to the shared base folder: doing so
+     * would scatter a pack over whatever else lives in the base folder, so an
+     * instance whose folder cannot be worked out is reported as an error instead.
+     */
+    public static File resolveInstanceDir(String instanceId) throws IOException {
+        if (instanceId == null || instanceId.isEmpty()) {
+            throw new IOException("The pack did not create an instance, so it has no instance folder");
+        }
+        XploitLauncher launcher = XploitLauncher.getInstance();
+        if (launcher == null) {
+            throw new IOException("The launcher is not initialised yet");
+        }
+        File base = MinecraftUtil.getWorkingDirectory(false);
+        Configuration.SeparateDirs separateDirs = launcher.getSettings().getSeparateDirs();
+        if (separateDirs == Configuration.SeparateDirs.NONE) {
+            // Configured on purpose: every version shares the base folder.
+            log.info("Separate game folders are off, so instance {} uses the base folder {}", instanceId, base);
+            return base;
+        }
+
+        File jsonFile = new File(new File(new File(base, "versions"), instanceId), instanceId + ".json");
+        if (!jsonFile.isFile()) {
+            throw new IOException("Instance " + instanceId + " has no version file at " + jsonFile
+                    + ", so its game folder cannot be resolved (refusing to use " + base + ")");
+        }
+        JsonObject profile;
+        try {
+            profile = JsonParser.parseString(new String(Files.readAllBytes(jsonFile.toPath()), StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+        } catch (Exception ex) {
+            throw new IOException("Could not read " + jsonFile + ": " + ex.getMessage(), ex);
+        }
+
+        String versionId = hasText(profile, "id") ? string(profile, "id") : instanceId;
+        String dirName = separateDirs == Configuration.SeparateDirs.VERSION
+                ? instanceId
+                : string(profile, "family");
+        if (dirName.isEmpty()) {
+            dirName = familyFor(versionId, string(profile, "inheritsFrom"));
+        }
+        if (dirName.isEmpty() || "unknown".equals(dirName)) {
+            throw new IOException("Instance " + instanceId + " has no family in " + jsonFile
+                    + ", so its game folder cannot be resolved (refusing to use " + base + ")");
+        }
+
+        File dir = new File(base, "home/" + dirName);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("Could not create the instance folder " + dir);
+        }
+        return dir;
+    }
+
+    /**
+     * Same rule {@code CompleteVersion.resolveFamily} applies while resolving the
+     * version, so the folder used here is the one the launcher picks at launch.
+     */
+    public static String familyFor(String versionId, String inheritsFrom) {
+        String parentFamily = CompleteVersion.getFamilyOf(inheritsFrom);
+        if (parentFamily == null || parentFamily.isEmpty()) {
+            parentFamily = inheritsFrom == null || inheritsFrom.isEmpty() ? "unknown" : inheritsFrom;
+        }
+        if (parentFamily.startsWith(CompleteVersion.FABRIC_PREFIX)
+                || parentFamily.startsWith(CompleteVersion.FORGE_PREFIX)) {
+            return parentFamily;
+        }
+        String lower = versionId == null ? "" : versionId.toLowerCase(Locale.ROOT);
+        if (lower.contains("forge")) {
+            return CompleteVersion.FORGE_PREFIX + parentFamily;
+        }
+        if (lower.contains("fabric")) {
+            return CompleteVersion.FABRIC_PREFIX + parentFamily;
+        }
+        return parentFamily;
     }
 
     private static String string(JsonObject object, String key) {

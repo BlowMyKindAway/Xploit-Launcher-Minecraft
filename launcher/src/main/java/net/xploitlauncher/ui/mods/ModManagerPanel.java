@@ -14,6 +14,7 @@ import net.xploitlauncher.ui.alert.Alert;
 import net.xploitlauncher.ui.center.CenterPanel;
 import net.xploitlauncher.ui.images.Images;
 import net.xploitlauncher.ui.scenes.DefaultScene;
+import net.xploitlauncher.util.MinecraftUtil;
 import net.xploitlauncher.util.OS;
 import net.xploitlauncher.util.SwingUtil;
 import net.xploitlauncher.util.async.AsyncThread;
@@ -421,12 +422,42 @@ public class ModManagerPanel extends CenterPanel {
         setStatus("Target: " + target.loader + " " + target.mcVersion + " — Dir: " + getGameDir().getAbsolutePath());
     }
 
+    /** Folder to browse. Falls back to the shared base folder, which is fine for reading. */
     private File getGameDir() {
         return FpsBoosterService.resolveGameDir(scene.loginForm.versions.getVersion());
     }
 
+    /**
+     * Folder for anything that writes files into an instance. Unlike
+     * {@link #getGameDir()} this never falls back to the shared base folder: when no
+     * version is selected, or the selected one is not installed yet, the install is
+     * refused instead of dropping mods next to unrelated instances.
+     */
+    private File requireGameDir(String action) throws IOException {
+        VersionSyncInfo selected = scene.loginForm.versions.getVersion();
+        File dir = FpsBoosterService.resolveGameDirOrNull(selected);
+        if (dir != null) {
+            return dir;
+        }
+        String reason = selected == null
+                ? "no game version is selected"
+                : "version " + selected.getID() + " is not installed yet";
+        File base = MinecraftUtil.getWorkingDirectory(false);
+        throw new IOException("Cannot " + action + ": " + reason
+                + ". Pick an installed version first so the files do not end up in the shared folder "
+                + base.getAbsolutePath());
+    }
+
     private File getTargetFolder(String subFolder) {
-        File dir = new File(getGameDir(), subFolder);
+        return getOrCreateFolder(getGameDir(), subFolder);
+    }
+
+    private File requireTargetFolder(String subFolder, String action) throws IOException {
+        return getOrCreateFolder(requireGameDir(action), subFolder);
+    }
+
+    private static File getOrCreateFolder(File baseDir, String subFolder) {
+        File dir = new File(baseDir, subFolder);
         if (!dir.exists()) {
             dir.mkdirs();
         }
@@ -444,11 +475,19 @@ public class ModManagerPanel extends CenterPanel {
             Alert.showWarning("FPS Booster", "Select a modded version (Fabric, Forge, NeoForge, or Quilt) first.");
             return;
         }
+        File gameDir;
+        try {
+            gameDir = requireGameDir("install FPS mods");
+        } catch (IOException ex) {
+            setStatus("FPS mods not installed: " + ex.getMessage());
+            Alert.showWarning("FPS Booster", ex.getMessage());
+            return;
+        }
         syncFpsBtn.setEnabled(false);
         setStatus("Checking & recovering FPS mods for " + target.loader + " " + target.mcVersion + "...");
         AsyncThread.execute(() -> {
             try {
-                int count = FpsBoosterService.ensureFpsMods(target, getGameDir(), this::setStatus);
+                int count = FpsBoosterService.ensureFpsMods(target, gameDir, this::setStatus);
                 setStatus(count > 0
                         ? "Installed/recovered " + count + " FPS booster mod(s) for " + target.loader + " " + target.mcVersion
                         : "All FPS booster mods already present for " + target.loader + " " + target.mcVersion);
@@ -977,11 +1016,14 @@ public class ModManagerPanel extends CenterPanel {
         JsonObject manifest = readZipJson(zipFile, "manifest.json");
         ModpackInstaller.PackTarget target = ModpackInstaller.readCurseForgeTarget(manifest);
 
-        File gameDir = getGameDir();
+        File gameDir;
         String instanceId = null;
         if (target.hasLoader()) {
             instanceId = createPackInstance(target);
             gameDir = ModpackInstaller.resolveInstanceDir(instanceId);
+            setStatus("Installing " + target.describeLoader() + " pack into " + gameDir.getAbsolutePath());
+        } else {
+            gameDir = resolvePackDirWithoutInstance(manifest);
         }
 
         Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
@@ -1049,7 +1091,7 @@ public class ModManagerPanel extends CenterPanel {
      */
     private void installContentFile(String downloadUrl, String filename, String folderName,
                                     String sha1, String sha512, String projectTitle) throws IOException {
-        File targetDir = getTargetFolder(folderName);
+        File targetDir = requireTargetFolder(folderName, "install " + filename);
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             throw new IOException("Could not create " + targetDir);
         }
@@ -1143,7 +1185,7 @@ public class ModManagerPanel extends CenterPanel {
 
     private void reportPackResult(String label, File gameDir, List<String> failures) {
         if (failures.isEmpty()) {
-            setStatus(label + " installed successfully into " + gameDir.getName() + "/");
+            setStatus(label + " installed successfully into " + gameDir.getAbsolutePath());
             return;
         }
         int shown = Math.min(failures.size(), 12);
@@ -1476,11 +1518,14 @@ public class ModManagerPanel extends CenterPanel {
         // The loader and game version come from the pack, not from whichever
         // instance happened to be selected: build a real instance for them.
         ModpackInstaller.PackTarget target = ModpackInstaller.readModrinthTarget(index);
-        File gameDir = getGameDir();
+        File gameDir;
         String instanceId = null;
         if (target.hasLoader()) {
             instanceId = createPackInstance(target);
             gameDir = ModpackInstaller.resolveInstanceDir(instanceId);
+            setStatus("Installing " + target.describeLoader() + " pack into " + gameDir.getAbsolutePath());
+        } else {
+            gameDir = resolvePackDirWithoutInstance(index);
         }
 
         Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
@@ -1534,6 +1579,31 @@ public class ModManagerPanel extends CenterPanel {
         updateInstallProgress(total, total, null);
         reportPackResult("Modpack", gameDir, failures);
         selectInstance(instanceId);
+    }
+
+    /**
+     * A pack without a loader creates no instance of its own, so its files go into
+     * the folder of the version the user has selected. Like every other install it
+     * refuses to fall back to the shared base folder, and the status bar says which
+     * folder is used.
+     */
+    private File resolvePackDirWithoutInstance(JsonObject packJson) throws IOException {
+        VersionSyncInfo selected = scene.loginForm.versions.getVersion();
+        String name = packJson != null && packJson.has("name") && !packJson.get("name").isJsonNull()
+                ? packJson.get("name").getAsString()
+                : "This pack";
+        File dir = FpsBoosterService.resolveGameDirOrNull(selected);
+        if (dir == null) {
+            String reason = selected == null
+                    ? "no game version is selected"
+                    : "version " + selected.getID() + " is not installed yet";
+            throw new IOException("Cannot install " + name + ": " + reason
+                    + ". Pick an installed version first so the pack does not land in the shared folder "
+                    + MinecraftUtil.getWorkingDirectory(false).getAbsolutePath());
+        }
+        log.info("{} declares no loader; installing its files into {}", name, dir);
+        setStatus(name + " declares no loader - installing into " + dir.getAbsolutePath());
+        return dir;
     }
 
     private String createPackInstance(ModpackInstaller.PackTarget target) throws IOException {
@@ -1736,7 +1806,7 @@ public class ModManagerPanel extends CenterPanel {
                 if (src.getName().endsWith(".mrpack")) {
                     installMrpack(src);
                 } else {
-                    File dest = new File(getTargetFolder(folder), src.getName());
+                    File dest = new File(requireTargetFolder(folder, "copy " + src.getName()), src.getName());
                     Files.copy(src.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
                     setStatus("Copied " + src.getName() + " to " + folder + "/");
                 }
@@ -1783,7 +1853,7 @@ public class ModManagerPanel extends CenterPanel {
                         tmp.delete();
                     }
                 } else {
-                    File dest = new File(getTargetFolder(folder), name);
+                    File dest = new File(requireTargetFolder(folder, "install " + name), name);
                     FpsBoosterService.downloadFile(urlStr, dest);
                     setStatus("Installed " + name + " into " + folder + "/");
                 }
