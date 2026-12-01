@@ -6,7 +6,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
 import net.minecraft.launcher.updater.VersionSyncInfo;
+import net.xploitlauncher.XploitLauncher;
 import net.xploitlauncher.mods.FpsBoosterService;
+import net.xploitlauncher.mods.ModpackInstaller;
 import net.xploitlauncher.mods.ModUpdateService;
 import net.xploitlauncher.ui.alert.Alert;
 import net.xploitlauncher.ui.center.CenterPanel;
@@ -95,6 +97,11 @@ public class ModManagerPanel extends CenterPanel {
     private final JCheckBox autoFpsCheck;
     private final JButton syncFpsBtn;
     private final JButton checkUpdatesBtn;
+
+    // Installs run one at a time, so a single progress bar is enough.
+    private final JProgressBar installProgress;
+    private final JButton cancelInstallBtn;
+    private volatile boolean installCancelled;
 
     public ModManagerPanel(DefaultScene scene) {
         super(settingsTheme, new Insets(8, 12, 10, 12));
@@ -297,7 +304,33 @@ public class ModManagerPanel extends CenterPanel {
         statusLabel = new JLabel("Ready");
         statusLabel.setForeground(new Color(156, 163, 175));
         statusLabel.setFont(statusLabel.getFont().deriveFont(11.5f));
-        add(statusLabel, BorderLayout.SOUTH);
+
+        installProgress = new JProgressBar(0, 100);
+        installProgress.setPreferredSize(new Dimension(SwingUtil.magnify(190), SwingUtil.magnify(15)));
+        installProgress.setStringPainted(true);
+        installProgress.setVisible(false);
+
+        cancelInstallBtn = new JButton("Cancel");
+        cancelInstallBtn.setFocusable(false);
+        cancelInstallBtn.setVisible(false);
+        cancelInstallBtn.setToolTipText("Stop the install after the current file");
+        cancelInstallBtn.addActionListener(e -> {
+            installCancelled = true;
+            cancelInstallBtn.setEnabled(false);
+            setStatus("Cancelling install...");
+        });
+
+        JPanel statusBar = new JPanel(new BorderLayout(8, 0));
+        statusBar.setOpaque(false);
+        statusBar.add(statusLabel, BorderLayout.CENTER);
+
+        JPanel progressGroup = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        progressGroup.setOpaque(false);
+        progressGroup.add(installProgress);
+        progressGroup.add(cancelInstallBtn);
+        statusBar.add(progressGroup, BorderLayout.EAST);
+
+        add(statusBar, BorderLayout.SOUTH);
 
         syncTargetFromLoginForm();
         refreshFolderList();
@@ -319,6 +352,57 @@ public class ModManagerPanel extends CenterPanel {
             }
         }
         super.setVisible(aFlag);
+    }
+
+    private static final class InstallCancelledException extends RuntimeException {
+        InstallCancelledException() {
+            super("Install cancelled");
+        }
+    }
+
+    /** Shows the progress bar; total <= 0 means "unknown length". */
+    private void beginInstall(int total) {
+        installCancelled = false;
+        SwingUtilities.invokeLater(() -> {
+            installProgress.setIndeterminate(total <= 0);
+            installProgress.setMaximum(Math.max(total, 1));
+            installProgress.setValue(0);
+            installProgress.setString(total <= 0 ? "Working..." : "0/" + total);
+            installProgress.setVisible(true);
+            cancelInstallBtn.setVisible(true);
+            cancelInstallBtn.setEnabled(true);
+        });
+    }
+
+    private void updateInstallProgress(int done, int total, String status) {
+        if (status != null) {
+            setStatus(status);
+        }
+        if (total <= 0) {
+            return;
+        }
+        int value = Math.min(done, total);
+        SwingUtilities.invokeLater(() -> {
+            installProgress.setIndeterminate(false);
+            installProgress.setMaximum(total);
+            installProgress.setValue(value);
+            installProgress.setString(value + "/" + total);
+        });
+    }
+
+    private void finishInstall() {
+        SwingUtilities.invokeLater(() -> {
+            installProgress.setVisible(false);
+            installProgress.setIndeterminate(false);
+            cancelInstallBtn.setVisible(false);
+            cancelInstallBtn.setEnabled(true);
+        });
+    }
+
+    private void checkInstallCancelled() {
+        if (installCancelled) {
+            throw new InstallCancelledException();
+        }
     }
 
     private FpsBoosterService.TargetInfo getSelectedTarget() {
@@ -651,6 +735,7 @@ public class ModManagerPanel extends CenterPanel {
         installBtn.setEnabled(false);
         setStatus("Fetching compatible version from " + hit.source + " for " + hit.title + "...");
 
+        beginInstall(-1);
         AsyncThread.execute(() -> {
             try {
                 if ("CurseForge".equals(hit.source)) {
@@ -659,11 +744,14 @@ public class ModManagerPanel extends CenterPanel {
                     installFromModrinth(hit, mcVer, filterLoader ? loader : "");
                 }
                 SwingUtilities.invokeLater(this::refreshFolderList);
+            } catch (InstallCancelledException cancelled) {
+                setStatus("Install cancelled");
             } catch (Exception ex) {
                 log.warn("Install failed", ex);
                 setStatus("Install failed: " + ex.getMessage());
                 SwingUtilities.invokeLater(() -> Alert.showError("Install Failed", ex.getMessage()));
             } finally {
+                finishInstall();
                 SwingUtilities.invokeLater(() -> installBtn.setEnabled(true));
             }
         });
@@ -886,23 +974,23 @@ public class ModManagerPanel extends CenterPanel {
     }
 
     private void installCurseForgePack(File zipFile) throws IOException {
-        File gameDir = getGameDir();
-        Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
-        JsonObject manifest = null;
+        JsonObject manifest = readZipJson(zipFile, "manifest.json");
+        ModpackInstaller.PackTarget target = ModpackInstaller.readCurseForgeTarget(manifest);
 
+        File gameDir = getGameDir();
+        String instanceId = null;
+        if (target.hasLoader()) {
+            instanceId = createPackInstance(target);
+            gameDir = ModpackInstaller.resolveInstanceDir(instanceId);
+        }
+
+        Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
         try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                checkInstallCancelled();
                 String name = entry.getName();
-                if ("manifest.json".equals(name)) {
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int r;
-                    while ((r = zis.read(buf)) != -1) {
-                        baos.write(buf, 0, r);
-                    }
-                    manifest = JsonParser.parseString(new String(baos.toByteArray(), StandardCharsets.UTF_8)).getAsJsonObject();
-                } else if (name.startsWith("overrides/") && !entry.isDirectory()) {
+                if (name.startsWith("overrides/") && !entry.isDirectory()) {
                     String rel = name.substring("overrides/".length());
                     Path outPath = gamePath.resolve(rel).normalize();
                     if (!outPath.startsWith(gamePath)) {
@@ -918,12 +1006,15 @@ public class ModManagerPanel extends CenterPanel {
         List<String> failures = new ArrayList<>();
         if (manifest != null && manifest.has("files")) {
             JsonArray files = manifest.getAsJsonArray("files");
-            File modsDir = getTargetFolder("mods");
+            File modsDir = new File(gameDir, "mods");
+            modsDir.mkdirs();
             int total = files.size();
             for (int i = 0; i < total; i++) {
+                checkInstallCancelled();
                 JsonObject f = files.get(i).getAsJsonObject();
                 long pid = f.get("projectID").getAsLong();
                 long fid = f.get("fileID").getAsLong();
+                updateInstallProgress(i, total, String.format("Downloading mod %d/%d", i + 1, total));
                 try {
                     String fJson = FpsBoosterService.httpGetString(CURSEFORGE_API + "/mods/" + pid + "/files/" + fid);
                     JsonObject fData = JsonParser.parseString(fJson).getAsJsonObject().getAsJsonObject("data");
@@ -932,7 +1023,6 @@ public class ModManagerPanel extends CenterPanel {
                             ? fData.get("downloadUrl").getAsString()
                             : String.format("https://edge.forgecdn.net/files/%d/%d/%s",
                                     fid / 1000, fid % 1000, URLEncoder.encode(fname, "UTF-8").replace("+", "%20"));
-                    setStatus(String.format("Downloading mod %d/%d: %s", i + 1, total, fname));
                     downloadWithRetries(dl, new File(modsDir, fname), hashOf(fData, "sha1"), "");
                 } catch (Exception ex) {
                     log.warn("CurseForge pack file failed: {}:{}", pid, fid, ex);
@@ -940,7 +1030,16 @@ public class ModManagerPanel extends CenterPanel {
                 }
             }
         }
+        updateInstallProgress(filesDone(manifest), filesDone(manifest), null);
         reportPackResult("CurseForge modpack", gameDir, failures);
+        selectInstance(instanceId);
+    }
+
+    private static int filesDone(JsonObject manifest) {
+        if (manifest == null || !manifest.has("files") || !manifest.get("files").isJsonArray()) {
+            return 0;
+        }
+        return manifest.getAsJsonArray("files").size();
     }
 
     /**
@@ -957,6 +1056,7 @@ public class ModManagerPanel extends CenterPanel {
         // Hidden staging name so a partial file never shows up as an installed mod.
         File staging = new File(targetDir, "." + filename + ".download");
         try {
+            checkInstallCancelled();
             setStatus("Downloading " + filename + " to " + folderName + "/...");
             FpsBoosterService.downloadFile(downloadUrl, staging, sha1, sha512);
 
@@ -1094,10 +1194,17 @@ public class ModManagerPanel extends CenterPanel {
             setStatus("Installing " + hit.title + " without its " + missing.size() + " required dependency(ies)");
             return;
         }
+        int total = missing.size();
+        int index = 0;
         for (ProjectHit dep : missing) {
-            setStatus("Installing dependency " + dep.title + "...");
+            checkInstallCancelled();
+            index++;
+            updateInstallProgress(index - 1, total,
+                    "Installing dependency " + index + "/" + total + ": " + dep.title);
             try {
                 installer.install(dep);
+            } catch (InstallCancelledException cancelled) {
+                throw cancelled;
             } catch (Exception ex) {
                 log.warn("Could not install dependency {}", dep.title, ex);
                 final String message = dep.title + " could not be installed:\n" + ex.getMessage();
@@ -1361,23 +1468,31 @@ public class ModManagerPanel extends CenterPanel {
     }
 
     private void installMrpack(File mrpackFile) throws IOException {
-        File gameDir = getGameDir();
-        Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
-        JsonObject index = null;
+        JsonObject index = readZipJson(mrpackFile, "modrinth.index.json");
+        if (index == null) {
+            throw new IOException("Not a Modrinth modpack: modrinth.index.json is missing");
+        }
 
+        // The loader and game version come from the pack, not from whichever
+        // instance happened to be selected: build a real instance for them.
+        ModpackInstaller.PackTarget target = ModpackInstaller.readModrinthTarget(index);
+        File gameDir = getGameDir();
+        String instanceId = null;
+        if (target.hasLoader()) {
+            instanceId = createPackInstance(target);
+            gameDir = ModpackInstaller.resolveInstanceDir(instanceId);
+        }
+
+        Path gamePath = gameDir.toPath().toAbsolutePath().normalize();
+
+        // Overrides have to land in the instance folder, which only exists once the
+        // loader profile has been written, so the archive is read a second time.
         try (ZipInputStream zis = new ZipInputStream(new FileInputStream(mrpackFile))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                checkInstallCancelled();
                 String name = entry.getName();
-                if ("modrinth.index.json".equals(name)) {
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int r;
-                    while ((r = zis.read(buf)) != -1) {
-                        baos.write(buf, 0, r);
-                    }
-                    index = JsonParser.parseString(new String(baos.toByteArray(), StandardCharsets.UTF_8)).getAsJsonObject();
-                } else if ((name.startsWith("overrides/") || name.startsWith("client-overrides/")) && !entry.isDirectory()) {
+                if ((name.startsWith("overrides/") || name.startsWith("client-overrides/")) && !entry.isDirectory()) {
                     String rel = name.substring(name.indexOf('/') + 1);
                     Path outPath = gamePath.resolve(rel).normalize();
                     if (!outPath.startsWith(gamePath)) {
@@ -1390,34 +1505,82 @@ public class ModManagerPanel extends CenterPanel {
             }
         }
 
+        JsonArray files = index.has("files") ? index.getAsJsonArray("files") : new JsonArray();
+        int total = files.size();
         List<String> failures = new ArrayList<>();
-        if (index != null && index.has("files")) {
-            JsonArray files = index.getAsJsonArray("files");
-            int total = files.size();
-            for (int i = 0; i < total; i++) {
-                JsonObject f = files.get(i).getAsJsonObject();
-                String relPath = f.get("path").getAsString();
-                JsonArray downloads = f.getAsJsonArray("downloads");
-                if (downloads == null || downloads.size() == 0) {
-                    failures.add(relPath + " (no download url)");
-                    continue;
-                }
-                Path outPath = gamePath.resolve(relPath).normalize();
-                if (!outPath.startsWith(gamePath)) {
-                    throw new IOException("Blocked unsafe modpack path: " + relPath);
-                }
-                Files.createDirectories(outPath.getParent());
-                setStatus(String.format("Downloading modpack file %d/%d: %s", i + 1, total, outPath.getFileName()));
-                try {
-                    downloadWithRetries(downloads.get(0).getAsString(), outPath.toFile(),
-                            hashOf(f, "sha1"), hashOf(f, "sha512"));
-                } catch (IOException ex) {
-                    log.warn("Modpack file failed: {}", relPath, ex);
-                    failures.add(relPath + " (" + ex.getMessage() + ")");
-                }
+        for (int i = 0; i < total; i++) {
+            checkInstallCancelled();
+            JsonObject f = files.get(i).getAsJsonObject();
+            String relPath = f.get("path").getAsString();
+            updateInstallProgress(i, total, String.format("Downloading pack file %d/%d: %s", i + 1, total, relPath));
+            JsonArray downloads = f.getAsJsonArray("downloads");
+            if (downloads == null || downloads.size() == 0) {
+                failures.add(relPath + " (no download url)");
+                continue;
+            }
+            Path outPath = gamePath.resolve(relPath).normalize();
+            if (!outPath.startsWith(gamePath)) {
+                throw new IOException("Blocked unsafe modpack path: " + relPath);
+            }
+            Files.createDirectories(outPath.getParent());
+            try {
+                downloadWithRetries(downloads.get(0).getAsString(), outPath.toFile(),
+                        hashOf(f, "sha1"), hashOf(f, "sha512"));
+            } catch (IOException ex) {
+                log.warn("Modpack file failed: {}", relPath, ex);
+                failures.add(relPath + " (" + ex.getMessage() + ")");
             }
         }
+        updateInstallProgress(total, total, null);
         reportPackResult("Modpack", gameDir, failures);
+        selectInstance(instanceId);
+    }
+
+    private String createPackInstance(ModpackInstaller.PackTarget target) throws IOException {
+        if (!target.isSupported()) {
+            throw new IOException("This pack needs " + target.describeLoader()
+                    + ". Install that loader version from the version list, then run the pack install again.");
+        }
+        String instanceId = ModpackInstaller.createInstance(target, this::setStatus, this::checkInstallCancelled);
+        setStatus("Created instance " + instanceId + " for " + target.describeLoader());
+        return instanceId;
+    }
+
+    private static JsonObject readZipJson(File zipFile, String entryName) throws IOException {
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entryName.equals(entry.getName())) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = zis.read(buf)) != -1) {
+                        baos.write(buf, 0, r);
+                    }
+                    return JsonParser.parseString(new String(baos.toByteArray(), StandardCharsets.UTF_8)).getAsJsonObject();
+                }
+                zis.closeEntry();
+            }
+        }
+        return null;
+    }
+
+    /** Selects a freshly created instance in the login screen version list. */
+    private void selectInstance(String instanceId) {
+        if (instanceId == null) {
+            return;
+        }
+        SwingUtilities.invokeLater(() -> {
+            JComboBox<?> combo = scene.loginForm.versions;
+            for (int i = 0; i < combo.getItemCount(); i++) {
+                Object item = combo.getItemAt(i);
+                if (item instanceof VersionSyncInfo && instanceId.equals(((VersionSyncInfo) item).getID())) {
+                    combo.setSelectedItem(item);
+                    return;
+                }
+            }
+            setStatus("Instance " + instanceId + " created — pick it in the version list");
+        });
     }
 
     private void refreshFolderList() {
@@ -1567,6 +1730,7 @@ public class ModManagerPanel extends CenterPanel {
         }
         File src = chooser.getSelectedFile();
         String folder = (String) folderCombo.getSelectedItem();
+        beginInstall(-1);
         AsyncThread.execute(() -> {
             try {
                 if (src.getName().endsWith(".mrpack")) {
@@ -1577,9 +1741,13 @@ public class ModManagerPanel extends CenterPanel {
                     setStatus("Copied " + src.getName() + " to " + folder + "/");
                 }
                 SwingUtilities.invokeLater(this::refreshFolderList);
+            } catch (InstallCancelledException cancelled) {
+                setStatus("Install cancelled");
             } catch (Exception ex) {
                 log.warn("Local install failed", ex);
                 setStatus("Install failed: " + ex.getMessage());
+            } finally {
+                finishInstall();
             }
         });
     }
@@ -1596,6 +1764,7 @@ public class ModManagerPanel extends CenterPanel {
         }
         String urlStr = input.trim();
         String folder = (String) folderCombo.getSelectedItem();
+        beginInstall(-1);
         setStatus("Downloading from URL...");
 
         AsyncThread.execute(() -> {
@@ -1619,10 +1788,14 @@ public class ModManagerPanel extends CenterPanel {
                     setStatus("Installed " + name + " into " + folder + "/");
                 }
                 SwingUtilities.invokeLater(this::refreshFolderList);
+            } catch (InstallCancelledException cancelled) {
+                setStatus("Install cancelled");
             } catch (Exception ex) {
                 log.warn("URL install failed", ex);
                 setStatus("URL install failed: " + ex.getMessage());
                 SwingUtilities.invokeLater(() -> Alert.showError("URL Install Failed", ex.getMessage()));
+            } finally {
+                finishInstall();
             }
         });
     }
