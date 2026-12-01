@@ -3,11 +3,17 @@ ru_RU: >
   – Исправления оффайн-режима<br/>
   – Исправление нескольких других незначительных ошибок<br/>
   – Улучшение некоторых переводов<br/>
-  – Добавление перевода лаунчера на белорусский язык
+  – Добавление перевода лаунчера на белорусский язык<br/>
+  – Проверка обновлений модов на Modrinth<br/>
+  – Автоматическое разрешение зависимостей модов при установке<br/>
+  – Решение проблемы с первыми двадцатью результатами поиска модов
 
 en_US: >
   – Minecraft 26.1 support<br/>
   – Offline mode fixes<br/>
   – Other small fixes<br/>
   – Some localizations improvements<br/>
-  – Added Belarusian localization to the launcher
+  – Added Belarusian localization to the launcher<br/>
+  – Mod update check against Modrinth<br/>
+  – Required mod dependencies resolved during install<br/>
+  – Mod search now pages through results instead of stopping at the first twenty
